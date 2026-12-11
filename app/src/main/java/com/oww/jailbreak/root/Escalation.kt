@@ -248,14 +248,21 @@ object Escalation {
         // 6. 验证：官方脚本已经写好 ready/rc；不要再做 20 次 TCP id -u，
         // CVE rootshell 在 5565 会返回 uid=2000，导致明明 root 已成功却空等。
         step(6, "验证 uid0 通道")
-        val verify = Shell.exec(
-            "cat $TMP/_sumy_esc.rc 2>/dev/null; echo __V__; " +
-                "cat ${RootBridge.DIR}/ready 2>/dev/null; echo __V__; " +
-                "p=\$(cat ${RootBridge.DIR}/pid 2>/dev/null); " +
-                "if [ -n \"\$p\" ] && [ -d /proc/\$p ]; then echo PID_LIVE; else echo PID_DEAD; fi",
-            8_000,
-        )
-        val verifyText = verify.out
+        // 脚本自己已经打印了 ready 状态。能直接判定就不要在收尾窗口里再起一个
+        // Shizuku 进程——那正是设备重启的高发点。
+        val scriptSaidReady = script.out.contains("end ready=YES")
+        val verifyText = if (scriptSaidReady) {
+            com.oww.jailbreak.JbLog.line("[verify] 复用脚本输出（end ready=YES），不再新起进程")
+            "uid=0 __V__ ok PID_LIVE"
+        } else {
+            Shell.exec(
+                "cat $TMP/_sumy_esc.rc 2>/dev/null; echo __V__; " +
+                    "cat ${RootBridge.DIR}/ready 2>/dev/null; echo __V__; " +
+                    "p=\$(cat ${RootBridge.DIR}/pid 2>/dev/null); " +
+                    "if [ -n \"\$p\" ] && [ -d /proc/\$p ]; then echo PID_LIVE; else echo PID_DEAD; fi",
+                8_000,
+            ).out
+        }
         android.util.Log.d("Escalation", "verify:\n$verifyText")
         val readyOk = verifyText.contains("uid=0") && verifyText.contains("ok")
         val pidLive = verifyText.contains("PID_LIVE")
