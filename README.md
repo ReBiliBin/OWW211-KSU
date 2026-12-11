@@ -55,11 +55,10 @@ v0.2.0-32763
   └──────── 本项目的功能版本
 ```
 
-- `versionName` / Release tag 都按这个格式；
-- 更新 ko/Manager 后只需改 `KsuAssets.MANAGER_VERSION_CODE`（`ksu-build/update_app_assets.sh`
-  会同步 ko 尺寸与 SHA，但版本号需跟着上游 release 手动填），Gradle 会自动拼出版本号与
-  `versionCode = 20000 + KSU版本`；
-- 只有 App 自身功能变化时才递增前面的 `0.2.x`。
+- 前段写在 `AppVersion.kt` 的 `APP_VERSION`，**只有 App 功能变化时才手动改**；
+  后段 `MANAGER_VERSION_CODE` 由同步脚本随上游更新；
+- Gradle 读取两个常量拼出 `versionName` 和 `versionCode`，CI 不写这两个文件里的前段；
+- `ksu-build/update_app_assets.sh` 会同步 ko 尺寸/SHA 与 KSU 版本号，但不会碰 `APP_VERSION`。
 
 ## 工作原理（简述）
 
@@ -105,82 +104,46 @@ KSU_SRC="$PWD/upstream" WORK=/tmp/ksu-build ./ksu-build/build_ko.sh
 
 ## Release 与版本号
 
-所有 release 都是给用户装的，命名统一为 **`v0.2.0-<KSU五位版本号>`**：
+版本号由**源码里的两个常量**拼成，CI 不会擅自改前段：
+
+```
+app/src/main/java/com/oww/jailbreak/AppVersion.kt   APP_VERSION = "0.2.0"
+app/src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt MANAGER_VERSION_CODE = 32763
+
+versionName = "0.2.0-32763"          （auto 构建再带 -auto）
+versionCode = 2032763                （0.2.0 -> 20，再拼 32763）
+```
 
 | 渠道 | Tag | 标题 | 说明 |
 |---|---|---|---|
-| auto | `auto-v0.2.0-32763` | `[AUTO] OWW 越狱 v0.2.0-32763` | 每日自动跟进上游，prerelease；关于页标注「自动构建版」 |
-| formal | `v0.2.0-32763` | `OWW 越狱 v0.2.0-32763` | 手动触发 `channel=formal`，验证过再发 |
-
-流水线在构建前会把新组件**提交回仓库**（`app/src/main/assets/ksu/` 与
-`KsuAssets.MANAGER_VERSION_CODE`），所以 `git clone` 后直接 `./gradlew assembleDebug`
-拿到的就是对应版本的最新 KernelSU，不需要自己再同步。
-
-`app-build.yml`（每次 push/PR 跑的那个）只做构建检查，**不发布任何东西**，产物只在该
-次 Actions 运行的 artifact 里。
+| auto | `auto-v0.2.0-32763` | `[AUTO] OWW 越狱 v0.2.0-32763` | 跟随上游最新 release 现场构建，prerelease；关于页标注「自动构建版」 |
+| formal | `v0.2.0-32763` | `OWW 越狱 v0.2.0-32763` | **只从 main 的已验证资产构建**，需要 `confirm=verified`；不拉上游 |
 
 ### CI 流水线
 
 | Workflow | 触发 | 作用 |
 |---|---|---|
-| `app-build.yml` | 改动 `app/**`、Gradle、workflow 文件的 push / PR | 只构建 debug APK 并上传 artifact，做合并前检查 |
-| `app-release.yml` | 每日 03:00 UTC / 手动（可选 auto 或 formal） | 编对应版本的 ko → 同步最新 Manager/ksud → 打包 APK → 按上表发布 |
+| `app-build.yml` | 改动 `app/**`、Gradle、workflow 的 push / PR | 只构建 debug APK 并上传 artifact，**不发版** |
+| `ksu-sync.yml` | 每日 03:00 UTC / 手动 | 上游 versionCode 变新时才动作：编 ko、取上游 Manager + `ksud-armv7-linux-androideabi`、更新资产与常量，然后**开 PR**（不直接改 main） |
+| `app-release.yml` | 手动 | auto：跟随上游现场构建并发布 prerelease；formal：只从 main 构建正式版 |
+
+### 为什么同步走 PR
+
+CI 编出来的 `kernelsu.ko` 与人工验证过的那份**字节不同**（构建树里的 `compile.h` 等元信息差异），
+只能证明 vermagic/CRC 匹配，不能证明运行时不崩。因此：
+
+1. `ksu-sync` 只开 PR，PR 正文里写明设备验证清单；
+2. 人工在手表上跑通（`__MOD__1`、`su -c id` = `u:r=ksu:s0`、Manager 加冕）后合并；
+3. 合并后 main 上的资产就是验证过的，`formal` 从 main 构建即可。
+
+`ksud` 必须用上游 release 的 `ksud-armv7-linux-androideabi`（3,970,912 B），
+**不要**从 Manager APK 里解 `libksud.so`（2,989,068 B，行为不同）。
 
 本地模拟自动构建：
 
 ```bash
 ./gradlew assembleDebug -PautoBuild=true
 ```
-## 签名
-
-默认情况下 AGP 使用**自动生成的 debug keystore**：
-
-- 本地：`~/.android/debug.keystore`（证书 `CN=Android Debug`）；
-- CI：**每次运行都会新生成一个随机 debug keystore**，所以不同次构建、以及 CI 与本地之间签名不同，
-  产物**无法互相覆盖安装**（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。
-
-正式发布前请配置固定签名（生成一次，务必离线备份；丢了就无法给老用户发更新）：
-
-一条命令生成并打印需要的 secrets（PowerShell / cmd 均可）：
-
-```powershell
-# PowerShell 7
-.\ksu-build\gen-keystore.ps1 -Password "你的密码"
-
-# cmd.exe 或 Windows PowerShell 5.1
-powershell -NoProfile -ExecutionPolicy Bypass -File .\ksu-build\gen-keystore.ps1 -Password "你的密码"
-```
-
-它会生成 `oww-release.jks` 并输出 4 个 secret 的值；装了 `gh` 并已登录的话加 `-SetSecrets` 可自动写入仓库。
-
-手动生成等价于：
-
-```bash
-keytool -genkeypair -keystore oww-release.jks -alias oww \
-  -keyalg RSA -keysize 2048 -validity 10000 \
-  -dname "CN=OWW211 KSU, O=OWW211, C=CN"
-```
-
-在仓库 Settings → Secrets and variables → Actions 添加：
-
-| Secret | 内容 |
-|---|---|
-| `KSU_KEYSTORE_B64` | `base64 -w0 oww-release.jks` 的输出 |
-| `KSU_KEYSTORE_PASSWORD` | keystore 密码 |
-| `KSU_KEY_ALIAS` | `oww` |
-| `KSU_KEY_PASSWORD` | key 密码 |
-
-配置后 CI 会用固定签名；本地构建同理：
-
-```bash
-export KSU_KEYSTORE_PATH=$PWD/oww-release.jks
-export KSU_KEYSTORE_PASSWORD=...
-export KSU_KEY_ALIAS=oww
-export KSU_KEY_PASSWORD=...
-./gradlew assembleDebug
-```
-
-未配置时流水线会输出一条 warning 并回退 debug 签名。
 ## 目录结构
 
 ```

@@ -1,0 +1,156 @@
+name: Sync KernelSU (open PR)
+
+# 上游 sKernelSU 发新版时：
+#   1) 用设备内核配置编出对应 kernelsu.ko 并做离线校验
+#   2) 取上游同版本的 Manager APK 与 ksud-armv7-linux-androideabi
+#   3) 更新到工作区，然后开 PR 等人工在设备上验证——**不直接改 main**
+#
+# 只有 MANAGER_VERSION_CODE 与上游 versionCode 不同才动作；同版本直接跳过。
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ksu-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: 安装 Android SDK 37
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMGR=$(command -v sdkmanager || true)
+          if [ -z "$SDKMGR" ]; then
+            SDKMGR=$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -1)
+          fi
+          [ -n "$SDKMGR" ] || { echo "::error::找不到 sdkmanager"; exit 1; }
+          yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+          "$SDKMGR" "platforms;android-37.0" "build-tools;37.0.0" \
+            || "$SDKMGR" --channel=3 "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: 解析上游 release
+        id: up
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG=$(curl -fsSL https://api.github.com/repos/doubledashdot/sKernelSU/releases/latest | jq -r .tag_name)
+          [ -n "$TAG" ] && [ "$TAG" != "null" ] || { echo "::error::无法获取上游 tag"; exit 1; }
+          mkdir -p upstream-dist
+          gh release download "$TAG" --repo doubledashdot/sKernelSU --dir upstream-dist \
+            --pattern 'KernelSU_*.apk' --pattern 'ksud-armv7-linux-androideabi'
+          APK=$(ls upstream-dist/KernelSU_*.apk | head -1)
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort | tail -1)
+          VCODE=$("$AAPT2" dump badging "$APK" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+          [ -n "$VCODE" ] || { echo "::error::读不到 versionCode"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "vcode=$VCODE" >> "$GITHUB_OUTPUT"
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+          echo "aapt2=$AAPT2" >> "$GITHUB_OUTPUT"
+          echo "上游 $TAG / versionCode=$VCODE"
+
+      - name: 与仓库版本比较
+        id: cmp
+        run: |
+          REPO=$(sed -n 's/.*MANAGER_VERSION_CODE *= *\([0-9]*\).*/\1/p' app/src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt | head -1)
+          echo "repo=$REPO"
+          if [ "$REPO" = "${{ steps.up.outputs.vcode }}" ]; then
+            echo "need=false" >> "$GITHUB_OUTPUT"
+            echo "已是最新（$REPO），跳过"
+          else
+            echo "need=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 安装内核编译工具链
+        if: steps.cmp.outputs.need == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm bc flex bison libelf-dev libssl-dev xz-utils python3 jq \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
+
+      - name: 检出上游源码
+        if: steps.cmp.outputs.need == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: doubledashdot/sKernelSU
+          ref: ${{ steps.up.outputs.tag }}
+          path: upstream
+
+      - name: 编译并校验 kernelsu.ko
+        if: steps.cmp.outputs.need == 'true'
+        env:
+          KSU_SRC: ${{ github.workspace }}/upstream
+          WORK: ${{ runner.temp }}/kernel-build
+        run: bash ksu-build/build_ko.sh
+
+      - name: 更新资产（manager / ksud / ko / 版本号）
+        if: steps.cmp.outputs.need == 'true'
+        run: |
+          set -euo pipefail
+          bash ksu-build/update_upstream.sh \
+            "${{ steps.up.outputs.apk }}" \
+            upstream-dist/ksud-armv7-linux-androideabi \
+            dist/kernelsu.ko \
+            "${{ steps.up.outputs.aapt2 }}"
+          ls -l app/src/main/assets/ksu
+          git diff --stat
+
+      - name: 打开 PR（不改 main）
+        if: steps.cmp.outputs.need == 'true'
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: ci/ksu-${{ steps.up.outputs.vcode }}
+          delete-branch: true
+          title: "chore(ksu): sync KernelSU ${{ steps.up.outputs.vcode }}"
+          commit-message: "chore(ksu): sync KernelSU ${{ steps.up.outputs.vcode }} [skip ci]"
+          body: |
+            上游 sKernelSU release：`${{ steps.up.outputs.tag }}`（versionCode `${{ steps.up.outputs.vcode }}`）
+
+            自动更新：
+            - `kernelsu.ko`：用设备内核配置 + `Module.symvers` + OWW211 结构体补丁编译，`verify_ko.py` 校验通过
+            - `ksud`：上游 `ksud-armv7-linux-androideabi`
+            - `manager.apk`：上游同版本 APK
+            - `KsuAssets.MANAGER_VERSION_CODE` / `MODULE_SHA256` / `EXPECTED_SIZE`
+
+            **合并前请在设备上验证**：
+            1. 安装本 PR 构建的 APK（或本地 `gradlew assembleDebug`）
+            2. 点「一键越狱」，确认 `__MOD__1` 且不重启
+            3. `su -c id` 为 `u:r=ksu:s0`，Manager 能正常加冕
+            4. 确认无误再 merge；正式版请从 main 资产构建
+          add-paths: |
+            app/src/main/assets/ksu
+            app/src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt
+            app/src/main/java/com/oww/jailbreak/ksu/KsuJailbreak.kt
+
+      - name: 上传 ko 产物
+        if: steps.cmp.outputs.need == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernelsu-ko-${{ steps.up.outputs.vcode }}
+          path: |
+            dist/kernelsu.ko
+            dist/kernelsu.ko.sha256
+          if-no-files-found: error

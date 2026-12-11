@@ -1,42 +1,54 @@
-name: Release (follow KernelSU)
+name: App release
 
-# 一条面向用户的发布流水线：
-#   上游 sKernelSU 发新版 -> 编出对应 kernelsu.ko（用本仓库的设备配置校验）
-#   -> 同步最新 Manager/ksud -> 打包 APK -> 发布 release
+# 两条渠道，都只从「当前 checkout」构建，绝不自动改 main：
+#   formal：只允许在 main 上跑，资产必须已经是合并进 main 的（人工验证过）；
+#           需要输入 confirm=verified 才会执行。
+#   auto  ：允许跟随上游最新 release（现场编 ko / 同步 manager+ksud），
+#           产出带 -auto 的 prerelease，不写回仓库。
 #
-# Release 命名统一为 v0.2.0-<KSU五位版本号>：
-#   auto  : 自动构建版，prerelease，标题 [AUTO]
-#   formal: 正式版，非 prerelease（手动触发，建议先在设备上验证过）
-#
-# 已有同版本 release 会自动跳过；每天 03:00 UTC 检查一次。
+# 新版本同步请走 `Sync KernelSU (open PR)` 流水线。
 
 on:
-  schedule:
-    - cron: '0 3 * * *'
   workflow_dispatch:
     inputs:
       channel:
-        description: '发布渠道'
+        description: '渠道'
         required: true
         type: choice
         default: auto
         options:
           - auto
           - formal
+      confirm:
+        description: 'formal 渠道必须输入：verified'
+        required: false
+        type: string
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
-  group: follow-ksu
+  group: app-release
   cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
+      - name: formal 渠道校验
+        if: inputs.channel == 'formal'
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.confirm }}" != "verified" ]; then
+            echo "::error::formal 渠道需要 confirm=verified（先合并 Sync PR 并在设备上验证）"
+            exit 1
+          fi
+
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.channel == 'formal' && github.event.repository.default_branch || github.ref }}
 
       - uses: actions/setup-java@v4
         with:
@@ -58,119 +70,69 @@ jobs:
           "$SDKMGR" "platforms;android-37.0" "build-tools;37.0.0" \
             || "$SDKMGR" --channel=3 "platforms;android-37.0" "build-tools;37.0.0"
 
-      - name: 安装内核编译工具链
+      - name: 解析上游 release（auto）
+        if: inputs.channel == 'auto'
+        id: up
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG=$(curl -fsSL https://api.github.com/repos/doubledashdot/sKernelSU/releases/latest | jq -r .tag_name)
+          mkdir -p upstream-dist
+          gh release download "$TAG" --repo doubledashdot/sKernelSU --dir upstream-dist \
+            --pattern 'KernelSU_*.apk' --pattern 'ksud-armv7-linux-androideabi'
+          APK=$(ls upstream-dist/KernelSU_*.apk | head -1)
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort | tail -1)
+          VCODE=$("$AAPT2" dump badging "$APK" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "vcode=$VCODE" >> "$GITHUB_OUTPUT"
+          echo "apk=$APK" >> "$GITHUB_OUTPUT"
+          echo "aapt2=$AAPT2" >> "$GITHUB_OUTPUT"
+
+      - name: 上游与仓库版本比较（auto）
+        if: inputs.channel == 'auto'
+        id: cmp
+        run: |
+          REPO=$(sed -n 's/.*MANAGER_VERSION_CODE *= *\([0-9]*\).*/\1/p' app/src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt | head -1)
+          if [ "$REPO" = "${{ steps.up.outputs.vcode }}" ]; then
+            echo "need=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "need=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 安装内核工具链（auto 且需要新 ko）
+        if: inputs.channel == 'auto' && steps.cmp.outputs.need == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang lld llvm bc flex bison libelf-dev libssl-dev xz-utils python3 jq \
             gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
 
-      - name: 解析上游最新 tag
-        id: up
-        run: |
-          set -euo pipefail
-          TAG=$(curl -fsSL https://api.github.com/repos/doubledashdot/sKernelSU/releases/latest | jq -r .tag_name)
-          [ -n "$TAG" ] && [ "$TAG" != "null" ] || { echo "::error::无法获取上游 tag"; exit 1; }
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
-      - name: 下载上游 Manager APK
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p upstream-apks
-          gh release download "${{ steps.up.outputs.tag }}" \
-            --repo doubledashdot/sKernelSU --dir upstream-apks --pattern '*.apk'
-          ls -lh upstream-apks
-
-      - name: 计算版本号并判断是否已发布
-        id: ver
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CHANNEL: ${{ inputs.channel || 'auto' }}
-        run: |
-          set -euo pipefail
-          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort | tail -1)
-          APK=$(ls upstream-apks/*.apk | head -1)
-          VCODE=$("$AAPT2" dump badging "$APK" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
-          [ -n "$VCODE" ] || { echo "::error::读不到 Manager versionCode"; exit 1; }
-          V="0.2.0-${VCODE}"
-          if [ "$CHANNEL" = "formal" ]; then
-            TAG="v${V}"
-            TITLE="OWW 越狱 v${V}"
-            PRE="false"
-          else
-            TAG="auto-v${V}"
-            TITLE="[AUTO] OWW 越狱 v${V}"
-            PRE="true"
-          fi
-          echo "vcode=$VCODE" >> "$GITHUB_OUTPUT"
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "title=$TITLE" >> "$GITHUB_OUTPUT"
-          echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
-          echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
-          echo "版本：$V  渠道：$CHANNEL  release tag：$TAG"
-
-      - name: 已发布则跳过（auto）
-        id: check
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          if [ "${{ steps.ver.outputs.channel }}" = "auto" ] && \
-             gh release view "${{ steps.ver.outputs.tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "已存在 ${{ steps.ver.outputs.tag }}，跳过"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: 检出 sKernelSU
-        if: steps.check.outputs.exists == 'false'
+      - name: 检出上游源码（auto）
+        if: inputs.channel == 'auto' && steps.cmp.outputs.need == 'true'
         uses: actions/checkout@v4
         with:
           repository: doubledashdot/sKernelSU
           ref: ${{ steps.up.outputs.tag }}
           path: upstream
 
-      - name: 编译并校验 kernelsu.ko
-        if: steps.check.outputs.exists == 'false'
+      - name: 编译 ko（auto）
+        if: inputs.channel == 'auto' && steps.cmp.outputs.need == 'true'
         env:
           KSU_SRC: ${{ github.workspace }}/upstream
           WORK: ${{ runner.temp }}/kernel-build
         run: bash ksu-build/build_ko.sh
 
-      - name: 同步资产（ko / manager / ksud / 版本号）
-        if: steps.check.outputs.exists == 'false'
+      - name: 同步资产到工作区（auto，不提交）
+        if: inputs.channel == 'auto' && steps.cmp.outputs.need == 'true'
         run: |
-          set -euo pipefail
-          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort | tail -1)
-          APK=$(ls upstream-apks/*.apk | head -1)
-          bash ksu-build/update_upstream.sh "$APK" dist/kernelsu.ko "$AAPT2"
-          ls -lh app/src/main/assets/ksu
-
-      - name: 回写仓库（保证 clone 后自己构建也是最新 KSU）
-        if: steps.check.outputs.exists == 'false'
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add app/src/main/assets/ksu \
-                  app/src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt \
-                  app/src/main/java/com/oww/jailbreak/ksu/KsuJailbreak.kt
-          if git diff --cached --quiet; then
-            echo "资产无变化，跳过提交"
-          else
-            git commit -m "chore(ksu): sync KernelSU ${{ steps.ver.outputs.version }} assets [skip ci]"
-            git push
-          fi
-
-      - uses: gradle/actions/setup-gradle@v4
-        if: steps.check.outputs.exists == 'false'
-        with:
-          gradle-version: '9.7.1'
+          bash ksu-build/update_upstream.sh \
+            "${{ steps.up.outputs.apk }}" \
+            upstream-dist/ksud-armv7-linux-androideabi \
+            dist/kernelsu.ko \
+            "${{ steps.up.outputs.aapt2 }}"
 
       - name: 配置签名
-        if: steps.check.outputs.exists == 'false'
         env:
           KSU_KEYSTORE_B64: ${{ secrets.KSU_KEYSTORE_B64 }}
         run: |
@@ -178,40 +140,43 @@ jobs:
           if [ -n "${KSU_KEYSTORE_B64:-}" ]; then
             echo "$KSU_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/oww-release.jks"
             echo "KSU_KEYSTORE_PATH=$RUNNER_TEMP/oww-release.jks" >> "$GITHUB_ENV"
-            echo "使用固定 keystore 签名"
           else
-            echo "::warning::未配置 KSU_KEYSTORE_B64，使用 debug 签名（每次运行签名都不同，用户无法覆盖安装）"
+            echo "::warning::未配置 KSU_KEYSTORE_B64，使用 debug 签名"
           fi
 
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.7.1'
+
       - name: 构建 APK
-        if: steps.check.outputs.exists == 'false'
         env:
           KSU_KEYSTORE_PASSWORD: ${{ secrets.KSU_KEYSTORE_PASSWORD }}
           KSU_KEY_ALIAS: ${{ secrets.KSU_KEY_ALIAS }}
           KSU_KEY_PASSWORD: ${{ secrets.KSU_KEY_PASSWORD }}
         run: |
-          if [ "${{ steps.ver.outputs.channel }}" = "auto" ]; then
+          if [ "${{ inputs.channel }}" = "auto" ]; then
             gradle --no-daemon --console=plain assembleDebug -PautoBuild=true
           else
             gradle --no-daemon --console=plain assembleDebug
           fi
 
       - name: 命名产物
-        if: steps.check.outputs.exists == 'false'
         id: out
         run: |
           set -euo pipefail
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort | tail -1)
           APK=app/build/outputs/apk/debug/app-debug.apk
-          cp "$APK" "OWW-Jailbreak-${{ steps.ver.outputs.version }}.apk"
-          sha256sum "OWW-Jailbreak-${{ steps.ver.outputs.version }}.apk" > sha256.txt
-          cat sha256.txt
+          VNAME=$("$AAPT2" dump badging "$APK" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)
+          cp "$APK" "OWW-Jailbreak-${VNAME}.apk"
+          sha256sum "OWW-Jailbreak-${VNAME}.apk" > sha256.txt
+          echo "vname=$VNAME" >> "$GITHUB_OUTPUT"
+          echo "版本：$VNAME"
 
       - name: 生成发布说明
-        if: steps.check.outputs.exists == 'false'
         run: |
           set -euo pipefail
-          V="${{ steps.ver.outputs.version }}"
-          KSU="${{ steps.ver.outputs.vcode }}"
+          V="${{ steps.out.outputs.vname }}"
+          KSU="${{ steps.up.outputs.vcode || '仓库版本' }}"
           {
             echo "**内置 KernelSU：$KSU**"
             echo ""
@@ -221,40 +186,48 @@ jobs:
             echo ""
             echo "1. 安装 APK：\`adb install -r -g OWW-Jailbreak-${V}.apk\`"
             echo "2. 启动 Shizuku 并授权本应用"
-            echo "3. 打开「OWW 越狱」→ 点「一键越狱」，保持屏幕点亮"
-            echo "4. 成功后点「打开 KernelSU」，在 Manager 里授权需要的应用"
+            echo "3. 打开「OWW 越狱」→「一键越狱」，保持屏幕点亮"
+            echo "4. 成功后会自动打开 KernelSU，在 Manager 里授权需要的应用"
             echo ""
             echo "### 注意"
             echo ""
             echo "- 临时 root：**重启后失效**，重启后再点一次即可；"
-            echo "- 退出方式只有重启（**不要**执行 \`ksud unload\`，会崩 init）；"
+            echo "- 退出方式只有重启（**不要**执行 \`ksud unload\`）；"
             echo "- 一次开机只能喷写一次，失败请重启后重试；"
             echo "- 仅支持上述内核，其它内核请勿尝试。"
-            echo ""
-            echo "### 版本号"
-            echo ""
-            echo "\`v${V}\` = 本项目 0.2.0 + 内置 KernelSU ${KSU}（Manager 与内核模块版本一致）"
           } > release-notes.md
-          if [ "${{ steps.ver.outputs.channel }}" = "auto" ]; then
+          if [ "${{ inputs.channel }}" = "auto" ]; then
             {
               echo ""
               echo "---"
               echo ""
-              echo "> ⚠ 自动构建版：组件取自上游最新 release，未经逐台验证，仅供测试。"
-              echo "> 关于页会显示「自动构建版（非正式发布）」。"
+              echo "> ⚠ 自动构建版（非正式发布）：组件取自上游最新 release，未经逐台验证。"
+              echo "> 正式版请使用 \`v${V%-auto}\`。"
             } >> release-notes.md
           fi
           cat release-notes.md
 
       - name: 发布
-        if: steps.check.outputs.exists == 'false'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh release create "${{ steps.ver.outputs.tag }}" \
-            "OWW-Jailbreak-${{ steps.ver.outputs.version }}.apk" sha256.txt \
+          V="${{ steps.out.outputs.vname }}"
+          if [ "${{ inputs.channel }}" = "formal" ]; then
+            TAG="v${V}"
+            TITLE="OWW 越狱 v${V}"
+            PRE=""
+          else
+            TAG="auto-v${V}"
+            TITLE="[AUTO] OWW 越狱 v${V}"
+            PRE="--prerelease"
+          fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "已存在 $TAG，跳过发布"
+            exit 0
+          fi
+          gh release create "$TAG" "OWW-Jailbreak-${V}.apk" sha256.txt \
             --repo "$GITHUB_REPOSITORY" \
-            --title "${{ steps.ver.outputs.title }}" \
+            --title "$TITLE" \
             --notes-file release-notes.md \
-            ${{ steps.ver.outputs.prerelease == 'true' && '--prerelease' || '' }}
+            $PRE
