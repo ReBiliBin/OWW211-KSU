@@ -10,3 +10,6 @@ app/src/main/assets/su.v6 text eol=lf
 gradlew text eol=lf
 ksu-build/*.sh text eol=lf
 ksu-build/*.py text eol=lf
+# 这两个是设备导出的文本文件，必须 LF：CRLF 会让 make 解析 .config / Module.symvers 出错
+ksu-build/Module.symvers text eol=lf
+ksu-build/kernel_config_out.txt text eol=lf

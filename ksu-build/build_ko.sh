@@ -32,6 +32,8 @@ fi
 echo "==> 写入 OWW211 设备内核配置"
 cd "$KERNEL"
 cp "$BUILD/kernel_config_out.txt" .config
+# 防御：仓库在 Windows 上提交时可能混入 CRLF，make 会解析失败
+sed -i 's/\r$//' .config
 sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-perf-00522-gb29f81177a79"/' .config
 sed -i 's/^CONFIG_LOCALVERSION_AUTO=y/# CONFIG_LOCALVERSION_AUTO is not set/' .config
 sed -i 's/^CONFIG_MODULE_SIG_ALL=y/# CONFIG_MODULE_SIG_ALL is not set/' .config
@@ -46,7 +48,7 @@ echo "==> olddefconfig / modules_prepare"
 "${KMAKE[@]}" modules_prepare
 
 # modversions CRC 必须来自设备内核，不能用本地编出来的
-cp "$BUILD/Module.symvers" ./Module.symvers
+tr -d '\r' < "$BUILD/Module.symvers" > ./Module.symvers
 
 echo "==> 复制 KSU 内核源码并打 OWW211 补丁"
 rm -rf "$KSU_OUT"
