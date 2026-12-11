@@ -66,6 +66,18 @@ object KsuJailbreak {
         val channelAlive = RootBridge.channelReady() || KsuChannel.alive(6_000)
         val channelNeeded = status?.moduleLoaded != true && !channelAlive
 
+        // ---- 关键：Manager 必须在喷写之前装好 ----
+        // 以前 Manager 都是提前装好的，窗口里不需要任何安装动作；
+        // 一旦等到 insmod 之后再用 pm install 装 13MB，正好压在 Permissive 后的
+        // 内存窗口里，实测直接重启。这里先装，失败也不影响后续（后面还会再检查一次）。
+        if (!managerReady(ctx)) {
+            step(2, "预装 KernelSU Manager")
+            val pre = ensureManagerEarly(ctx)
+            com.oww.jailbreak.JbLog.line(
+                "[manager] 预装" + if (pre) "成功" else "失败（稍后再试）",
+            )
+        }
+
         // ---- 2..9. 引导：直接复用 SMOW 原版提权流程（一行未改） ----
         if (channelNeeded) {
             step(2, "使用 SMOW 原版提权流程")
@@ -252,6 +264,32 @@ object KsuJailbreak {
             kernelVersion = version,
             selinux = map["E"].orEmpty(),
         )
+    }
+
+    private fun managerReady(ctx: Context): Boolean =
+        installedManagerVersionCode(ctx) >= KsuAssets.MANAGER_VERSION_CODE
+
+    /**
+     * 喷写之前安装 Manager：此时内存充裕。
+     * 只用 uid2000 shell（不需要 root 通道），写 13MB 后直接 pm install。
+     */
+    private suspend fun ensureManagerEarly(ctx: Context): Boolean {
+        if (managerReady(ctx)) return true
+        val written = runCatching {
+            Shell.writeStream(
+                KsuAssets.MANAGER_STAGE,
+                KsuAssets.open(ctx, KsuAssets.MANAGER),
+                "644",
+                deadlineMillis = 300_000,
+            ).ok
+        }.getOrDefault(false)
+        if (!written) return false
+        val size = Shell.exec("stat -c %s " + KsuAssets.MANAGER_STAGE, 15_000).out.trim().toLongOrNull()
+        if (size != EXPECTED_SIZE[KsuAssets.MANAGER]) return false
+        val install = runCatching {
+            Shell.exec("pm install -r -g " + KsuAssets.MANAGER_STAGE, 240_000)
+        }.getOrNull()
+        return install?.out?.contains("Success") == true
     }
 
     private suspend fun ensureManager(ctx: Context, progress: (String) -> Unit): Boolean {
