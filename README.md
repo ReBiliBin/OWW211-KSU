@@ -1,0 +1,108 @@
+# OWW211-KSU
+
+**OPPO Watch 3 Pro（OWW211）手表本机一键越狱 —— KernelSU 临时 root**
+
+[![License: GPL-3.0](https://img.shields.io/badge/License-GPL%203.0-blue.svg)](LICENSE)
+![Platform](https://img.shields.io/badge/Platform-OWW211%20%2F%20Android%2011-informational)
+![Kernel](https://img.shields.io/badge/Kernel-5.4.134--perf--00522--gb29f81177a79-informational)
+
+不接电脑、不刷机：在手表上点一下，App 会依次完成
+**Shizuku 通道 → DirtyFrag 页缓存提权 → uid0 → 部署 ksud/busybox → 加载 `kernelsu.ko`**，
+随后 KernelSU Manager 即可正常管理 root（越狱模式，重启后失效）。
+
+> 仅支持 **OWW211 / ColorOS Watch 国行 A.142 / 内核 `5.4.134-perf-00522-gb29f81177a79`**。
+> 其它内核 **严禁** 尝试加载本模块（`kernelsu.ko` 与内核 ABI 强绑定）。
+
+## 截图
+
+| 主页 | 关于 | KernelSU Manager |
+|---|---|---|
+| ![home](docs/home.png) | ![about](docs/about.png) | ![manager](docs/manager.png) |
+
+## 特性
+
+- **纯本机**：越狱全流程在手表内完成，电脑只在首次激活 Shizuku 时用一次。
+- **临时 root**：只修改内核内存与页缓存，**不写任何分区**，重启完全恢复。
+- **极简实现**：单 Activity + 原生 View，无 Compose / 无前台 Service，尽量降低 860MB 内存设备上的峰值占用。
+- **完整日志**：命令、输出、返回码、耗时实时刷在界面上，同时落盘 `files/jailbreak.log`。
+- **安全退出**：临时 root 的唯一安全退出方式是重启（App 内「重启手表」）。
+
+## 使用
+
+1. **一次性**：激活 Shizuku 并授权本应用（Shizuku 的启动脚本需要一次 adb，之后由 Shizuku 自身保持）。
+2. 打开 App → 点「一键越狱」→ 保持屏幕点亮。
+3. 成功后点「打开 KERNELSU」，在 Manager 中授权需要的应用。
+4. 重启手表即恢复未越狱状态；重启后再点一次即可。
+
+## 构建
+
+环境：JDK 21、Android SDK（platform 37.0 / build-tools 37.0.0）、Gradle 9.7.1（仓库自带 wrapper）。
+
+```bash
+./gradlew assembleDebug
+# 产物：app/build/outputs/apk/debug/app-debug.apk
+```
+
+AGP 9.4.1 自带 Kotlin 支持，**不要**再添加 `org.jetbrains.kotlin.android` 插件（会直接报错）。
+
+## 工作原理（简述）
+
+```
+Shizuku (uid2000) ──> _sumy_escalate.sh
+     │  DirtyFrag：把 36 个块写进 /system/lib/liblog.so 的页缓存
+     │  触发 vold / init / WifiHAL → r.sh (uid0) 常驻，.dfr 文件通道
+     ▼
+insmod kernelsu.ko (allow_shell=1 enforce_selinux=0)
+     ▼
+部署 /data/adb/ksud、busybox → 校验 su → Manager 加冕
+```
+
+提权脚本与资产来自 [OPPOwatch3-pro-dfroot](https://github.com/)，与电脑端
+`load_kernelsu.sh` / `run.sh` 使用同一套载荷。
+
+## 已知限制
+
+- **一次开机只能喷写一次**：喷写成功后若后续失败，`h1` 钩子会残留在页缓存里，必须重启再试。
+- **不要执行 `ksud unload`**：卸载 LKM 时 KSU 会尝试停 zygote/重启服务，而 liblog 里的
+  dfroot 钩子还在，`init` 会直接崩。请用「重启手表」退出。
+- **不要编译 `com.android.settings`**：该设备只有 860MB RAM，dex2oat 会把内核压进
+  `System is deadlocked on memory`。本 App 在 `ready` 出现后直接跳过 compile。
+- 越狱成功后请尽快 `insmod`：`ready` 到 `insmod` 之间的窗口越长，钩子被回收/写坏的概率越大。
+
+## 目录结构
+
+```
+app/src/main/assets/
+├── _sumy_escalate.sh   # 喷写 → 中和 → 触发（与 SMOW/dfroot 同一份）
+├── r.sh / sumyd        # uid0 通道 / 钩子页 mlock（当前版本不启动 sumyd）
+├── m.img / blocks/     # DirtyFrag 载荷（16MB 镜像 + 36 个 16B 块）
+├── dfroot.apk          # DF app（libghost.so 载体）
+└── ksu/                # kernelsu.ko / ksud / busybox / manager.apk
+app/src/main/java/com/oww/jailbreak/
+├── MainActivity.kt     # 状态 / 一键越狱 / 打开 Manager / 重启 / 实时日志
+├── AboutActivity.kt    # 隐藏关于页（点主页大标题进入）
+├── JbLog.kt            # 全局日志出口（界面 + 落盘）
+├── root/               # Shell(Shizuku) / .dfr 通道 / CVE 自举 / Escalation
+└── ksu/                # 资产 / 状态 / 越狱编排
+```
+
+## 致谢
+
+- [KernelSU](https://github.com/tiann/KernelSU) / [sKernelSU](https://github.com/doubledashdot/sKernelSU) —— 内核模块、ksud、Manager
+- [Shizuku](https://github.com/RikkaApps/Shizuku-API) —— uid2000 执行通道
+- [HiddenApiBypass](https://github.com/LSPosed/AndroidHiddenApiBypass) —— CVE 自举路径
+- [OPPOwatch3-pro-dfroot](https://github.com/) —— DirtyFrag 载荷与触发链
+- BusyBox、Kotlin、kotlinx.coroutines、AOSP
+
+## 作者
+
+**IceButBin With Gemini&Deepseek**
+
+- 项目主页：<https://github.com/ReBiliBin/OWW211-KSU>
+
+## 许可证
+
+[GPL-3.0](LICENSE)。本项目分发/加载了 GPL-3.0 的 KernelSU 内核模块与用户态程序，
+因此整体以 GPL-3.0 发布。第三方组件许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+> 仅供自己的设备调试与学习使用。请遵守当地法律法规与设备保修条款，风险自负。

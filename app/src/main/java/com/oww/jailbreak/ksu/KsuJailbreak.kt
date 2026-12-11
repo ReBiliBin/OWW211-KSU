@@ -1,0 +1,377 @@
+package com.oww.jailbreak.ksu
+
+import android.content.Context
+import android.util.Base64
+import android.util.Log
+import com.oww.jailbreak.root.CveBootstrap
+import com.oww.jailbreak.root.Escalation
+import com.oww.jailbreak.root.RebootGuard
+import com.oww.jailbreak.root.RootBridge
+import com.oww.jailbreak.root.Shell
+import java.io.File
+import java.io.FileOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * OWW211「越狱」引擎：把原来必须接电脑执行的 `out/load_kernelsu.sh` 全流程搬到手表本机。
+ *
+ * 失败时的状态是安全的：
+ * - 只加载内核模块、不写任何分区，重启即恢复；
+ * - 通道建立失败不会继续 insmod（避免半成品状态）；
+ * - 内核模块加载失败时保留 uid0 通道，用户可重试或改用旧的临时 root。
+ */
+object KsuJailbreak {
+
+    data class Progress(val step: Int, val total: Int, val text: String)
+    data class Result(val ok: Boolean, val message: String)
+
+    private const val TAG = "KsuJailbreak"
+    private const val TOTAL = 13
+
+    /** 内置资产的精确字节数，用来在设备端确认写入没有被截断。 */
+    private val EXPECTED_SIZE = mapOf(
+        KsuAssets.MODULE to 236_548L,
+        KsuAssets.KSUD to 3_970_912L,
+        KsuAssets.BUSYBOX to 1_282_796L,
+        KsuAssets.MANAGER to 13_387_080L,
+    )
+
+    /**
+     * 一键越狱。
+     *
+     * 流程：环境门禁 → （必要时）建立 uid0 通道 → 部署 ksud/busybox →
+     * insmod kernelsu.ko → 校验 KSU su → 安装/更新 Manager → 触发生命周期 → 唤起 Manager。
+     */
+    suspend fun run(ctx: Context, progress: (Progress) -> Unit): Result {
+        suspend fun step(n: Int, text: String) {
+            com.oww.jailbreak.JbLog.line("")
+            com.oww.jailbreak.JbLog.line("=== [KSU $n/$TOTAL] $text ===")
+            progress(Progress(n, TOTAL, text))
+        }
+
+        // ---- 1. 环境门禁 ----
+        step(1, "校验设备与内核")
+        CveBootstrap.recoverUnsafeSetting(ctx)?.let { return Result(false, it) }
+        KsuTarget.rejection()?.let { return Result(false, it) }
+        if (RebootGuard.isRebootRequired(ctx)) {
+            return Result(false, "上次操作已提示需要重启；请先重启手表，再点击一键越狱。")
+        }
+
+        val status = runCatching { KsuStatusRepo.refresh(ctx) }.getOrNull()
+        // 上一轮喷写成功但后续步骤失败时，r.sh 仍在跑：必须复用它。
+        // 重新喷写会打到已经在页缓存里的 h1 钩子（_sumy_escalate.sh 会拒绝并要求重启）。
+        // 先看 ready 文件（瞬时），没有再探活；避免开跑前白等一次 20 秒的 relay 超时。
+        val channelAlive = RootBridge.channelReady() || KsuChannel.alive(6_000)
+        val channelNeeded = status?.moduleLoaded != true && !channelAlive
+
+        // ---- 2..9. 引导：直接复用 SMOW 原版提权流程（一行未改） ----
+        if (channelNeeded) {
+            step(2, "使用 SMOW 原版提权流程")
+            val channel = Escalation.run(ctx) { p ->
+                progress(Progress(p.step.coerceIn(1, 9), TOTAL, "提权：" + p.text))
+            }
+            if (!channel.ok) return Result(false, channel.message)
+        } else {
+            step(2, if (status?.moduleLoaded == true) "KernelSU 已在内核中，跳过提权" else "复用现有 uid0 通道")
+        }
+
+        // 以 .dfr/ready + r.sh 的 pid 为准。脚本刚返回时 r.sh 可能正忙，
+        // 而 TCP 5565 上是 uid2000 的 CVE shell，用 TCP 探活会把成功误判成失败。
+        if (!RootBridge.channelReady() && !KsuChannel.alive(10_000)) {
+            return Result(false, "uid0 通道没有响应，已停止（未写入内核模块）。请重启手表后重试。")
+        }
+
+        // ---- 10. 立刻 insmod（拿到 ready 后的第一件事）----
+        // 每多一次 relay（1~2 秒）都在扩大"钩子已落地但 KSU 还没接管"的危险窗口，
+        // 所以先只确保 ko 就位，然后一条命令直接 insmod；ksud/busybox 等 KSU 起来再放。
+        step(10, "加载 kernelsu.ko")
+        val loaded = status?.moduleLoaded == true ||
+            (stageModule(ctx) && insmodNow())
+        if (!loaded) {
+            return Result(
+                false,
+                "insmod kernelsu.ko 失败（详见日志里的 insmod 输出）。" +
+                    "内核模块未加载，系统未被改动，可重启后重试。",
+            )
+        }
+
+        // ---- 10.5 部署用户态（KSU 已接管，慢一点没关系）----
+        step(10, "部署 ksud / busybox")
+        if (!deployUserspace(ctx)) {
+            // 模块已经在跑，用户态失败不推翻越狱结果，只是 ksud 功能缺失。
+            Log.w(TAG, "deployUserspace failed")
+        }
+
+        // ---- 11. 追加：校验 KSU ----
+        step(11, "校验 KernelSU 内核通道")
+        val suCheck = verifySu()
+        if (!suCheck.ok) {
+            return Result(
+                false,
+                "内核模块已加载，但 su 校验未通过（${suCheck.detail}）。" +
+                    "请打开 KernelSU Manager 查看状态，或重启后重试。",
+            )
+        }
+
+        // ---- 12. 追加：Manager ----
+        step(12, "检查 KernelSU Manager")
+        val managerOk = ensureManager(ctx) { text ->
+            progress(Progress(12, TOTAL, text))
+        }
+        if (!managerOk) {
+            // 模块与 su 已可用，Manager 失败不推翻越狱结果，只是管理入口缺失。
+            Log.w(TAG, "Manager install failed")
+        }
+
+        runCatching { RootBridge.closeQuietly() }
+        step(13, "完成")
+        return Result(
+            true,
+            buildString {
+                append("越狱成功：KernelSU 已接管 root。")
+                append("\n内核版本：").append(suCheck.kernelVersion.ifEmpty { "未知" })
+                append("\nSELinux：").append(suCheck.selinux.ifEmpty { "?" })
+                if (!managerOk) append("\n注意：Manager 未安装成功，请手动安装 out/ 目录里的 APK 后再管理授权。")
+                append("\n稍等几秒内存稳定后，点卡片里的「打开 KernelSU」即可管理授权。")
+                append("\n临时 root 重启后失效，重启后重新点一键越狱即可。")
+            },
+        )
+    }
+
+    /** 卸载 LKM，恢复"未越狱"状态（不改动 /data/adb 下的用户态文件）。 */
+    suspend fun unload(ctx: Context): Result {
+        val r = runRoot(KsuAssets.KSUD_TARGET + " unload 2>&1; echo __RC__\$?", 60_000)
+        val text = (r.out + "\n" + (r.err ?: "")).trim()
+        val after = runCatching { KsuStatusRepo.refresh(ctx) }.getOrNull()
+        return if (after?.moduleLoaded == false) {
+            Result(true, "已卸载 kernelsu 内核模块。重启后系统完全恢复。")
+        } else {
+            Result(false, "卸载未确认：$text")
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 内部实现
+    // ------------------------------------------------------------------
+
+    /** 只把 ko 落到 /data/local/tmp（够大就直接跳过，省一次写入）。 */
+    private suspend fun stageModule(ctx: Context): Boolean =
+        stageAsset(ctx, KsuAssets.MODULE, KsuAssets.MODULE_STAGE, "644")
+
+    /** ready 之后的第一条 root 命令：直接 insmod，不做任何多余动作。 */
+    private suspend fun insmodNow(): Boolean {
+        val cmd = buildString {
+            append("insmod ")
+                .append(KsuAssets.MODULE_STAGE).append(' ').append(KsuAssets.INSMOD_PARAMS).append("; ")
+            append("echo __INSMOD_RC__\$?; ")
+            append("echo __MOD__\$(grep -c '^kernelsu ' /proc/modules)")
+        }
+        val r = runRoot(cmd, 120_000)
+        com.oww.jailbreak.JbLog.line("[insmod] " + r.out.replace('\n', '|') + (r.err?.let { " err=$it" } ?: ""))
+        if (r.out.contains("__MOD__1")) return true
+
+        // 退路：ksud 自带 kallsyms 解析的 insmod（与 debug.rs 的 load_module 同源）。
+        val fallback = runRoot(
+            "insmod " + KsuAssets.MODULE_STAGE + " " + KsuAssets.INSMOD_PARAMS +
+                " 2>&1; echo __MOD__\$(grep -c '^kernelsu ' /proc/modules)",
+            120_000,
+        )
+        com.oww.jailbreak.JbLog.line("[insmod-retry] " + fallback.out.replace('\n', '|'))
+        if (fallback.out.contains("__MOD__1")) return true
+        Log.w(TAG, "insmod failed: ${r.out.take(400)} / ${fallback.out.take(400)}")
+        return false
+    }
+
+    /** KSU 已经接管后再慢慢部署 ksud / busybox。 */
+    private suspend fun deployUserspace(ctx: Context): Boolean {
+        val staged = stageAsset(ctx, KsuAssets.KSUD, KsuAssets.KSUD_STAGE, "755") &&
+            stageAsset(ctx, KsuAssets.BUSYBOX, KsuAssets.BUSYBOX_STAGE, "755")
+        if (!staged) return false
+        val cmd = buildString {
+            append("mkdir -p ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR)
+            append(' ').append(KsuAssets.KSU_DIR).append("/log /data/adb/modules; ")
+            append("cp -f ").append(KsuAssets.KSUD_STAGE).append(' ').append(KsuAssets.KSUD_TARGET).append("; ")
+            append("cp -f ").append(KsuAssets.BUSYBOX_STAGE).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
+            append("chown 0:0 ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
+            append("chmod 0755 ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
+            append("chmod 0755 ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR).append("; ")
+            append("ln -sf ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.KSU_BIN_DIR).append("/ksud; ")
+            append("echo __KSU_DEPLOY_OK__")
+        }
+        val r = runRoot(cmd, 90_000)
+        com.oww.jailbreak.JbLog.line("[deploy-userspace] " + r.out.replace('\n', '|'))
+        return r.out.contains("__KSU_DEPLOY_OK__")
+    }
+
+    private suspend fun moduleLoaded(): Boolean {
+        val r = runRoot("grep -c '^kernelsu ' /proc/modules 2>/dev/null", 15_000)
+        return r.out.trim().lineSequence().lastOrNull { it.trim().isNotEmpty() }?.trim() == "1"
+    }
+
+    private data class SuCheck(
+        val ok: Boolean,
+        val detail: String,
+        val kernelVersion: String,
+        val selinux: String,
+    )
+
+    private suspend fun verifySu(): SuCheck {
+        // uid2000 shell 通道可用时才能真正验证 `su`（allow_shell=1 只放行 shell 域）；
+        // 只有 uid0 通道时退一步验证"内核模块 + ksud 能读 supercall"，这已足以证明 LKM 生效。
+        val hasShell = Shell.hasPermission()
+        val cmd = if (hasShell) {
+            buildString {
+                append("echo __U__\$(su -c 'id -u' 2>/dev/null | head -1); ")
+                append("echo __C__\$(su -c 'cat /proc/self/attr/current' 2>/dev/null | head -1); ")
+                append("echo __V__\$(su -c '").append(KsuAssets.KSUD_TARGET)
+                    .append(" debug version' 2>/dev/null | head -1); ")
+                append("echo __E__\$(getenforce 2>/dev/null)")
+            }
+        } else {
+            buildString {
+                append("echo __U__; echo __C__; ")
+                append("echo __V__\$(").append(KsuAssets.KSUD_TARGET)
+                    .append(" debug version 2>/dev/null | head -1); ")
+                append("echo __E__\$(getenforce 2>/dev/null)")
+            }
+        }
+        val out = if (hasShell) Shell.exec(cmd, 30_000).out else runRoot(cmd, 30_000).out
+        val map = out.lineSequence().mapNotNull { line ->
+            val m = Regex("^__(U|C|V|E)__(.*)$").matchEntire(line.trim()) ?: return@mapNotNull null
+            m.groupValues[1] to m.groupValues[2].trim()
+        }.toMap()
+        val uid = map["U"].orEmpty()
+        val ctx = map["C"].orEmpty()
+        val version = map["V"].orEmpty().substringAfter("Kernel Version:", map["V"].orEmpty()).trim()
+        val kernelAnswers = map["V"].orEmpty().contains("Kernel Version:")
+        return SuCheck(
+            ok = uid == "0" || (!hasShell && kernelAnswers),
+            detail = if (hasShell) "uid=$uid context=$ctx" else "ksud=${map["V"].orEmpty().ifEmpty { "无响应" }}",
+            kernelVersion = version,
+            selinux = map["E"].orEmpty(),
+        )
+    }
+
+    private suspend fun ensureManager(ctx: Context, progress: (String) -> Unit): Boolean {
+        val installedCode = installedManagerVersionCode(ctx)
+        if (installedCode >= KsuAssets.MANAGER_VERSION_CODE) return true
+
+        progress(if (installedCode > 0) "更新 KernelSU Manager" else "安装 KernelSU Manager（首次）")
+        if (!stageAsset(ctx, KsuAssets.MANAGER, KsuAssets.MANAGER_STAGE, "644", 300_000)) return false
+
+        val install = runCatching {
+            Shell.exec("pm install -r -g " + KsuAssets.MANAGER_STAGE, 240_000)
+        }.getOrNull()
+        if (install?.out?.contains("Success") == true) return true
+
+        val rootInstall = runCatching {
+            runRoot("pm install -r -g " + KsuAssets.MANAGER_STAGE + " 2>&1", 240_000)
+        }.getOrNull()
+        return rootInstall?.out?.contains("Success") == true
+    }
+
+    private fun installedManagerVersionCode(ctx: Context): Long = try {
+        val info = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            ctx.packageManager.getPackageInfo(
+                KsuAssets.MANAGER_PACKAGE,
+                android.content.pm.PackageManager.PackageInfoFlags.of(0L),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            ctx.packageManager.getPackageInfo(KsuAssets.MANAGER_PACKAGE, 0)
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+    } catch (_: Exception) {
+        -1L
+    }
+
+    private suspend fun launchManager() {
+        runCatching {
+            Shell.exec(
+                "am start -n " + KsuAssets.MANAGER_PACKAGE + "/me.weishu.kernelsu.ui.MainActivity",
+                20_000,
+            )
+        }
+        runCatching {
+            Shell.exec(
+                "monkey -p " + KsuAssets.MANAGER_PACKAGE + " -c android.intent.category.LAUNCHER 1",
+                20_000,
+            )
+        }
+    }
+
+    /**
+     * 把 APK 资产写到设备。优先用 uid2000 的 shell 直接写 /data/local/tmp；
+     * 没有 Shizuku 时先落到 App 私有目录，再由 uid0 通道 cp（私有目录 root 可读）。
+     */
+    private suspend fun stageAsset(
+        ctx: Context,
+        asset: String,
+        path: String,
+        mode: String,
+        deadlineMillis: Long = 180_000,
+    ): Boolean {
+        val expected = EXPECTED_SIZE[asset]
+        // 已经存在且大小正确就跳过，避免每次越狱都重写 13MB。
+        if (expected != null) {
+            val size = runRoot("stat -c %s '$path' 2>/dev/null", 10_000).out.trim().toLongOrNull()
+            if (size == expected) return true
+        }
+        val written = runCatching {
+            Shell.writeStream(path, KsuAssets.open(ctx, asset), mode, deadlineMillis = deadlineMillis).ok
+        }.getOrDefault(false)
+        if (written && sizeMatches(path, expected)) return true
+
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val tmp = File(ctx.filesDir, "ksu_stage_$asset")
+                KsuAssets.open(ctx, asset).use { input ->
+                    FileOutputStream(tmp).use { output -> input.copyTo(output, 64 * 1024) }
+                }
+                val r = runRoot(
+                    "cp -f '" + tmp.absolutePath + "' '" + path + "' && chmod " + mode +
+                        " '" + path + "' && echo __STAGE_OK__",
+                    120_000,
+                )
+                tmp.delete()
+                r.out.contains("__STAGE_OK__") && sizeMatches(path, expected)
+            }.getOrDefault(false)
+        }
+    }
+
+    private suspend fun sizeMatches(path: String, expected: Long?): Boolean {
+        if (expected == null) return true
+        val size = runRoot("stat -c %s '$path' 2>/dev/null", 10_000).out.trim().toLongOrNull()
+        return size == expected
+    }
+
+    /**
+     * 执行需要 uid0 的命令：本地 dfroot 通道优先；通道不可用时退回 `su -c`（KSU 已加载时可用）。
+     * 命令统一 base64 后交给目标 shell，避免引号/换行被吞。
+     */
+    private suspend fun runRoot(cmd: String, timeoutMs: Int = 30_000): RootBridge.Exec {
+        if (KsuChannel.alive(3_000)) {
+            val r = RootBridge.execRoot(cmd, timeoutMs)
+            if (r.ok) {
+                com.oww.jailbreak.JbLog.line("[root:dfr] " + r.out.replace('\n', '|').take(400))
+                return r
+            }
+            com.oww.jailbreak.JbLog.line("[root:dfr-failed] " + (r.err ?: "") + " out=" + r.out.take(200))
+            KsuChannel.invalidate()
+        }
+        return runCatching {
+            val b64 = Base64.encodeToString(cmd.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            val r = Shell.exec("su -c 'echo $b64 | base64 -d | sh'", timeoutMs)
+            com.oww.jailbreak.JbLog.line("[root:su] rc=" + r.code + " " + r.out.replace('\n', '|').take(400))
+            RootBridge.Exec(r.out, r.code, r.ms, r.err)
+        }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            RootBridge.Exec("", -1, 0, e.message ?: "root 命令执行失败")
+        }
+    }
+}

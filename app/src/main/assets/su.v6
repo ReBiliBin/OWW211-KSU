@@ -1,0 +1,347 @@
+#!/system/bin/sh
+# SUMY_SU_VERSION=6
+# Per-app su shim backed by the manager's root command channel.
+PATH=/system/bin:/system/xbin
+D=/data/local/tmp/.dfr
+G=/data/local/tmp/.sumy/grants
+REQ_DIR=$D/requests
+LOCK=$D/request.lock
+
+fail() {
+  echo "su: $*" >&2
+  exit 1
+}
+
+# Parse common su forms used by libsu, Shizuku, and file managers.
+interactive=1
+cmd=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -c|--command)
+      shift
+      [ $# -gt 0 ] || fail "missing command"
+      cmd="$*"
+      interactive=0
+      break
+      ;;
+    -s)
+      shift
+      [ $# -gt 0 ] || fail "missing shell"
+      shift
+      if [ $# -gt 0 ]; then cmd="$*"; interactive=0; fi
+      break
+      ;;
+    -l|--login|-p|-m|-mm|--preserve-environment)
+      shift
+      ;;
+    0|root) shift ;;
+    -v|--version) echo 'SuMyOWW212 6'; exit 0 ;;
+    -V) echo 6; exit 0 ;;
+    --help|-h)
+      echo "usage: su [-c command] [command]"
+      exit 0
+      ;;
+    -* ) shift ;;
+    * ) cmd="$*"; interactive=0; break ;;
+  esac
+done
+
+# The script itself runs with the caller's UID. Do not infer identity from PPID:
+# app_process and libsu may insert intermediary processes.
+caller=$(/system/bin/id -u 2>/dev/null)
+case "$caller" in ''|*[!0-9]*) fail "cannot identify caller uid" ;; esac
+
+# A root caller already has the requested identity; preserve a normal shell for it.
+if [ "$caller" = 0 ]; then
+  if [ "$interactive" = 1 ]; then exec /system/bin/sh; fi
+  exec /system/bin/sh -c "$cmd"
+fi
+
+# This manager grants application UIDs. Refuse unknown system identities rather
+# than mapping them to uid 0 or silently bypassing the request gate.
+[ "$caller" -ge 10000 ] 2>/dev/null || fail "unsupported caller uid=$caller"
+[ -r "$G" ] || fail "authorization database unavailable"
+
+if ! grep -qx "$caller" "$G" 2>/dev/null; then
+  [ -d "$REQ_DIR" ] && [ -w "$REQ_DIR" ] || fail "authorization broker unavailable"
+  pkg=$(awk -v uid="$caller" '$2 == uid { print $1; exit }' /data/system/packages.list 2>/dev/null)
+  [ -n "$pkg" ] || pkg="uid:$caller"
+  stamp=$(date +%s 2>/dev/null)
+  [ -n "$stamp" ] || stamp=0
+  request="$REQ_DIR/req.$caller.$$.$stamp"
+  request_tmp="$request.tmp"
+  umask 022
+  printf '%s|%s|%s\n' "$caller" "$pkg" "$stamp" > "$request_tmp" 2>/dev/null || fail "cannot create authorization request"
+  chmod 644 "$request_tmp" 2>/dev/null
+  mv "$request_tmp" "$request" 2>/dev/null || fail "cannot publish authorization request"
+
+  i=0
+  while [ "$i" -lt 120 ]; do
+    if grep -qx "$caller" "$G" 2>/dev/null; then break; fi
+    if [ ! -e "$request" ]; then fail "permission denied (uid=$caller)"; fi
+    sleep 0.5
+    i=$((i + 1))
+  done
+  rm -f "$request" 2>/dev/null
+  grep -qx "$caller" "$G" 2>/dev/null || fail "permission denied (uid=$caller)"
+fi
+
+acquire_lock() {
+  tries=0
+  while [ "$tries" -lt 1200 ]; do
+    if mkdir "$LOCK" 2>/dev/null; then
+      chmod 777 "$LOCK" 2>/dev/null
+      printf '%s\n' "$$" > "$LOCK/pid" 2>/dev/null
+      chmod 666 "$LOCK/pid" 2>/dev/null
+      return 0
+    fi
+    # /proc can hide another application's live PID. Do not steal its lock;
+    # the manager reclaims dead owners using kill(0), distinguishing ESRCH
+    # from a permission error.
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  return 1
+}
+
+release_lock() {
+  owner=$(cat "$LOCK/pid" 2>/dev/null)
+  if [ "$owner" = "$$" ]; then
+    rm -f "$LOCK/pid" 2>/dev/null
+    rmdir "$LOCK" 2>/dev/null
+  fi
+}
+
+run_root_command() {
+  command_text=$1
+  [ -d "$D" ] && [ -w "$D" ] || { echo "su: root channel unavailable" >&2; return 1; }
+  acquire_lock || { echo "su: root channel busy" >&2; return 1; }
+
+  request_id="$$.$(date +%s 2>/dev/null).$((command_seq + 1))"
+  command_seq=$((command_seq + 1))
+  marker="__SUMY_SU_"$caller"_"$request_id"__"
+  tmp="$D/cmd.su.$$"
+
+  # Wrap in a subshell so a command containing 'exit' still returns its status.
+  {
+    printf '(\n%s\n)\n' "$command_text"
+    printf '__su_rc=$?\nprintf "\\n%s:%%s\\n" "$__su_rc"\nexit "$__su_rc"\n' "$marker"
+  } > "$tmp" 2>/dev/null || {
+    release_lock
+    echo "su: cannot prepare root command" >&2
+    return 1
+  }
+  chmod 644 "$tmp" 2>/dev/null
+
+  # Wait for a stale command slot to clear, then atomically publish this request.
+  tries=0
+  while [ -e "$D/cmd" ] && [ "$tries" -lt 100 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  if [ -e "$D/cmd" ] || ! mv "$tmp" "$D/cmd" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null
+    release_lock
+    echo "su: cannot submit root command" >&2
+    return 1
+  fi
+
+  tries=0
+  while [ "$tries" -lt 1200 ]; do
+    if [ -s "$D/out" ]; then
+      marker_line=$(grep -E "^$marker:-?[0-9]+$" "$D/out" 2>/dev/null | tail -n 1)
+      if [ -n "$marker_line" ]; then
+        rc=$(printf '%s' "$marker_line" | cut -d: -f2)
+        if grep -Fqx -e "--- rc=$rc ---" "$D/out" 2>/dev/null; then
+          # This channel only launches the session. Its framing must never
+          # leak into the application's stdout/stderr shell protocol.
+          release_lock
+          return "$rc"
+        fi
+      fi
+    fi
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+
+  release_lock
+  echo "su: root command timed out; result unknown" >&2
+  return 124
+}
+
+# A shell is a persistent byte stream, not a sequence of independent lines.
+# Start one real root shell through the existing channel, then relay its three
+# streams without adding markers, merging stderr, or losing shell state.
+command_seq=0
+umask 077
+session=$(mktemp -d "$D/su.$caller.$$.XXXXXXXX") || fail "cannot create session"
+# Android mksh materializes here-documents in TMPDIR; its default /data/local
+# is not writable by application UIDs. Keep temporary files in this private dir.
+export TMPDIR="$session"
+stdin_pid=
+stdout_pid=
+stderr_pid=
+
+cleanup() {
+  for child in "$stdin_pid" "$stdout_pid" "$stderr_pid"; do
+    [ -n "$child" ] && kill "$child" 2>/dev/null
+  done
+  for child in "$stdin_pid" "$stdout_pid" "$stderr_pid"; do
+    [ -n "$child" ] && wait "$child" 2>/dev/null
+  done
+  release_lock
+  rm -rf "$session" 2>/dev/null
+}
+trap 'result=$?; cleanup; exit "$result"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+mkfifo "$session/stdin" "$session/stdout" "$session/stderr" || fail "cannot create session pipes"
+# The existing root runner may have an empty environment. Android's runtime
+# needs the caller's framework paths to launch app_process-based root services.
+env | grep -E '^(ANDROID_(ROOT|DATA|ART_ROOT|I18N_ROOT|TZDATA_ROOT|RUNTIME_ROOT|STORAGE|ASSETS)|EXTERNAL_STORAGE|BOOTCLASSPATH|DEX2OATBOOTCLASSPATH|SYSTEMSERVERCLASSPATH)=' > "$session/environment"
+mode=interactive
+if [ "$interactive" = 0 ]; then
+  mode=command
+  printf '%s' "$cmd" > "$session/command" || fail "cannot prepare command"
+fi
+
+cat > "$session/bootstrap" <<'SUMY_ROOT_SESSION'
+#!/system/bin/sh
+session=$1
+client=$2
+caller=$3
+mode=$4
+grants=$5
+export PATH=/system/bin:/system/xbin
+umask 022
+
+# The directory is private to the already-authorized caller. Recheck both its
+# kernel owner and the grant before opening caller-controlled shell streams.
+[ "$(stat -c %u "$session" 2>/dev/null)" = "$caller" ] || exit 1
+if ! grep -qx "$caller" "$grants" 2>/dev/null; then
+  printf 'su: permission denied\n' > "$session/error"
+  printf '1\n' > "$session/status"
+  exit 1
+fi
+while IFS= read -r assignment; do
+  case "$assignment" in
+    ANDROID_ROOT=*|ANDROID_DATA=*|ANDROID_ART_ROOT=*|ANDROID_I18N_ROOT=*|ANDROID_TZDATA_ROOT=*|ANDROID_RUNTIME_ROOT=*|ANDROID_STORAGE=*|ANDROID_ASSETS=*|EXTERNAL_STORAGE=*|BOOTCLASSPATH=*|DEX2OATBOOTCLASSPATH=*|SYSTEMSERVERCLASSPATH=*)
+      export "$assignment"
+      ;;
+  esac
+done < "$session/environment"
+supervisor=$$
+shell_pid=
+watcher=
+finish() {
+  result=$?
+  trap - EXIT HUP INT TERM
+  # The existing runner ignores TERM/HUP; its children can inherit that state.
+  [ -z "$shell_pid" ] || kill -KILL "$shell_pid" 2>/dev/null
+  [ -z "$shell_pid" ] || wait "$shell_pid" 2>/dev/null
+  # Leave the watcher alive until the client is reaped or removes the session.
+  # kill(0) still succeeds for a killed client while it is briefly a zombie.
+  if [ -d "$session" ]; then
+    printf '%s\n' "$result" > "$session/status.tmp"
+    mv "$session/status.tmp" "$session/status"
+    if ! kill -0 "$client" 2>/dev/null; then rm -rf "$session"; fi
+  fi
+  exit "$result"
+}
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf '%s\n' "$supervisor" > "$session/supervisor"
+# The existing runner's init/toolbox domain transitions app_process to zygote,
+# whose ServiceManager lookups are refused even with uid 0. Use the device's
+# shell domain for this authorized session only; runcon execs the real shell,
+# preserving its PID for the watcher and its three original byte streams.
+if [ "$mode" = command ]; then
+  /system/bin/runcon u:r:shell:s0 /system/bin/sh "$session/command" < "$session/stdin" > "$session/stdout" 2> "$session/stderr" &
+else
+  /system/bin/runcon u:r:shell:s0 /system/bin/sh < "$session/stdin" > "$session/stdout" 2> "$session/stderr" &
+fi
+shell_pid=$!
+printf '%s\n' "$shell_pid" > "$session/pid"
+
+# If the app/su process is killed, close its root shell as well. This watcher
+# runs with the existing root identity, so cross-UID /proc hiding is irrelevant.
+(
+  trap - EXIT HUP INT TERM
+  heartbeat=0
+  while [ -d "$session" ] && kill -0 "$client" 2>/dev/null && kill -0 "$supervisor" 2>/dev/null && kill -0 "$shell_pid" 2>/dev/null; do
+    heartbeat=$((heartbeat + 1))
+    printf '%s\n' "$heartbeat" > "$session/heartbeat"
+    sleep 1
+  done
+  if ! kill -0 "$client" 2>/dev/null || ! kill -0 "$supervisor" 2>/dev/null; then
+    kill -KILL "$shell_pid" 2>/dev/null
+    if ! kill -0 "$client" 2>/dev/null; then
+      rm -rf "$session"
+    elif [ -d "$session" ] && [ ! -f "$session/status" ]; then
+      printf 'su: root session supervisor stopped\n' > "$session/error"
+      printf '125\n' > "$session/status.tmp"
+      mv "$session/status.tmp" "$session/status"
+    fi
+  fi
+  # The shell may finish before the client's parent reaps a killed client.
+  # Normal clients remove their directory after draining both output streams.
+  while [ -d "$session" ] && kill -0 "$client" 2>/dev/null; do sleep 1; done
+  if [ -d "$session" ]; then rm -rf "$session"; fi
+) &
+watcher=$!
+wait "$shell_pid"
+result=$?
+shell_pid=
+exit "$result"
+SUMY_ROOT_SESSION
+
+# Save stdin explicitly: asynchronous shell commands otherwise inherit
+# /dev/null on some Android shells. Open readers before the root-side writers.
+exec 3<&0
+cat "$session/stdout" < /dev/null 3<&- &
+stdout_pid=$!
+cat "$session/stderr" < /dev/null 3<&- >&2 &
+stderr_pid=$!
+cat <&3 3<&- > "$session/stdin" &
+stdin_pid=$!
+exec 3<&-
+
+launch="/system/bin/sh '$session/bootstrap' '$session' '$$' '$caller' '$mode' '$G' </dev/null >/dev/null 2>&1 &"
+run_root_command "$launch" || fail "cannot launch root session"
+
+tries=0
+while [ ! -s "$session/pid" ] && [ ! -f "$session/status" ]; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 100 ] || fail "root session did not start"
+  sleep 0.1
+done
+ticks=0
+stale=0
+last_heartbeat=
+while [ ! -f "$session/status" ]; do
+  sleep 0.1
+  ticks=$((ticks + 1))
+  if [ "$ticks" -ge 10 ]; then
+    ticks=0
+    heartbeat=$(cat "$session/heartbeat" 2>/dev/null)
+    if [ "$heartbeat" = "$last_heartbeat" ]; then stale=$((stale + 1)); else stale=0; fi
+    last_heartbeat=$heartbeat
+    [ "$stale" -lt 10 ] || fail "root session disconnected"
+  fi
+done
+[ ! -s "$session/error" ] || cat "$session/error" >&2
+result=$(cat "$session/status" 2>/dev/null)
+case "$result" in ''|*[!0-9]*) result=1 ;; esac
+kill "$stdin_pid" 2>/dev/null
+wait "$stdin_pid" 2>/dev/null
+stdin_pid=
+# Drain output before returning the root shell's actual exit status.
+wait "$stdout_pid" 2>/dev/null
+stdout_pid=
+wait "$stderr_pid" 2>/dev/null
+stderr_pid=
+exit "$result"

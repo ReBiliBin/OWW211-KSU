@@ -1,0 +1,222 @@
+package com.oww.jailbreak
+
+import android.app.Activity
+import android.os.Bundle
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import com.oww.jailbreak.ksu.KsuAssets
+import com.oww.jailbreak.ksu.KsuJailbreak
+import com.oww.jailbreak.ksu.KsuStatusRepo
+import com.oww.jailbreak.root.Shell
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * 极简越狱界面：一个状态行、三个按钮、一个日志区。
+ * 刻意不用 Compose / 不用前台 Service —— 手表只有 860MB RAM，
+ * 喷写和 insmod 阶段任何多余的内存占用都可能把链路压崩。
+ */
+class MainActivity : Activity() {
+
+    private val scope = MainScope()
+    private val log = StringBuilder()
+
+    private lateinit var statusView: TextView
+    private lateinit var logView: TextView
+    private lateinit var logScroll: ScrollView
+    private lateinit var jailbreakButton: Button
+    private lateinit var managerButton: Button
+    private lateinit var unloadButton: Button
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        Shell.init(this)
+        buildUi()
+        // 每次启动清空日志文件，并把全局日志接到界面（实时刷，和电脑端一样）
+        runCatching { java.io.File(filesDir, "jailbreak.log").writeText("") }
+        JbLog.setSink { line -> runOnUiThread { appendLog(line) } }
+        refresh()
+    }
+
+    override fun onDestroy() {
+        JbLog.setSink(null)
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun buildUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(8))
+            setBackgroundColor(0xFFF7F7F7.toInt())
+        }
+
+        // 隐藏入口：点大标题进关于页
+        val header = TextView(this).apply {
+            text = "OWW 越狱"
+            textSize = 20f
+            setTextColor(0xFF111111.toInt())
+            setPadding(0, 0, 0, dp(8))
+            setOnClickListener {
+                startActivity(android.content.Intent(this@MainActivity, AboutActivity::class.java))
+            }
+        }
+        root.addView(header, LinearLayout.LayoutParams(-1, -2))
+
+        statusView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(0xFF111111.toInt())
+            setBackgroundColor(0xFFE8F5E9.toInt())
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            text = "正在检测…"
+        }
+        root.addView(statusView, LinearLayout.LayoutParams(-1, -2))
+
+        jailbreakButton = Button(this).apply { text = "一键越狱" }
+        jailbreakButton.setOnClickListener { startJailbreak() }
+        root.addView(jailbreakButton, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8) })
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        managerButton = Button(this).apply {
+            text = "打开 KernelSU"
+            isEnabled = false
+            setOnClickListener { openManager() }
+        }
+        unloadButton = Button(this).apply {
+            text = "重启手表"
+            setOnClickListener { rebootDevice() }
+        }
+        row.addView(managerButton, LinearLayout.LayoutParams(0, dp(40), 1f))
+        row.addView(unloadButton, LinearLayout.LayoutParams(0, dp(40), 1f))
+        root.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+
+        logView = TextView(this).apply {
+            textSize = 10f
+            setTextColor(0xFF333333.toInt())
+            gravity = Gravity.START
+        }
+        logScroll = ScrollView(this).apply { addView(logView) }
+        root.addView(logScroll, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6) })
+
+        setContentView(root)
+        val version = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrDefault("")
+        appendLog("OWW 越狱 v$version")
+    }
+
+    private fun appendLog(line: String) {
+        log.append(line).append('\n')
+        if (log.length > 20000) log.delete(0, log.length - 20000)
+        logView.text = log
+        runCatching { java.io.File(filesDir, "jailbreak.log").appendText(line + "\n") }
+        // 自动滚到底：日志是流式的，用户不需要手动追
+        logScroll.post { logScroll.fullScroll(ScrollView.FOCUS_DOWN) }
+    }
+
+    private fun setStatus(text: String, ok: Boolean) {
+        statusView.text = text
+        statusView.setBackgroundColor(if (ok) 0xFFE8F5E9.toInt() else 0xFFFFEBEE.toInt())
+    }
+
+    private fun refresh() {
+        scope.launch {
+            val ksu = withContext(Dispatchers.IO) {
+                runCatching { KsuStatusRepo.refresh(this@MainActivity) }.getOrNull()
+            }
+            val shizukuRunning = runCatching { Shell.available() }.getOrDefault(false)
+            val shizukuGranted = runCatching { Shell.hasPermission() }.getOrDefault(false)
+            val managerInstalled = ksu?.managerInstalled == true
+
+            managerButton.isEnabled = managerInstalled
+            val text = buildString {
+                append(if (ksu?.jailbroken == true) "已越狱" else "未越狱")
+                if (ksu?.moduleLoaded == true) append(" · 模块在位")
+                if (ksu?.ksuVersion?.isNotEmpty() == true) append(" · KSU ").append(ksu.ksuVersion)
+                append("\nShizuku: ")
+                append(
+                    when {
+                        !shizukuRunning -> "未运行"
+                        shizukuGranted -> "已授权"
+                        else -> "未授权"
+                    },
+                )
+                append(" · Manager: ").append(if (managerInstalled) "已安装" else "未安装")
+                if (ksu?.err?.isNotEmpty() == true) append("\n").append(ksu.err)
+            }
+            setStatus(text, ksu?.jailbroken == true)
+        }
+    }
+
+    private fun startJailbreak() {
+        val shizukuRunning = runCatching { Shell.available() }.getOrDefault(false)
+        val shizukuGranted = runCatching { Shell.hasPermission() }.getOrDefault(false)
+        if (!shizukuGranted) {
+            if (shizukuRunning) {
+                Shell.requestPermission(4321)
+                appendLog("已申请 Shizuku 授权；批准后再点一次")
+            } else {
+                appendLog("Shizuku 未运行：先把 Shizuku 起起来并授权本应用")
+            }
+            return
+        }
+        appendLog("引导方式：Shizuku")
+        jailbreakButton.isEnabled = false
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    KsuJailbreak.run(this@MainActivity) { p ->
+                        runOnUiThread {
+                            statusView.text = "(${p.step}/${p.total}) ${p.text}"
+                            statusView.setBackgroundColor(0xFFFFF8E1.toInt())
+                            appendLog("(${p.step}/${p.total}) ${p.text}")
+                        }
+                    }
+                }
+                appendLog(result.message)
+                setStatus(if (result.ok) "越狱成功" else "越狱未完成", result.ok)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                appendLog("异常：" + (e.message ?: e.javaClass.simpleName))
+            } finally {
+                jailbreakButton.isEnabled = true
+                refresh()
+            }
+        }
+    }
+
+    /**
+     * 临时 root 的唯一安全退出方式是重启。
+     * 不要调 `ksud unload`：卸载 LKM 时 KSU 会尝试停 zygote/重启服务，
+     * 而 liblog 里的 dfroot 钩子还在，init 会直接崩（实测点一次卸载必重启）。
+     */
+    private fun rebootDevice() {
+        appendLog("正在重启（临时 root 会随之消失）…")
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { Shell.exec("su -c reboot", 10_000) }
+                runCatching { Shell.exec("reboot", 10_000) }
+            }
+        }
+    }
+
+    private fun openManager() {
+        runCatching {
+            val intent = packageManager.getLaunchIntentForPackage(KsuAssets.MANAGER_PACKAGE) ?: return@runCatching
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+        }
+    }
+}
