@@ -125,9 +125,10 @@ private const val DF_PKG = "com.furruka.ghost"
         // （含 m.img / 载荷页）能腾出几十 MB，明显降低 insmod 前后的 OOM 概率。
         step(9, "释放页缓存")
         val drop = runRoot(
-            "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; " +
+            "am kill-all 2>/dev/null; sleep 2; " +
+                "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; " +
                 "echo __FREE__\$(grep MemAvailable /proc/meminfo)",
-            30_000,
+            40_000,
         )
         com.oww.jailbreak.JbLog.line("[drop] " + drop.out.replace('\n', '|'))
 
