@@ -28,8 +28,9 @@ chmod 755 "$ASSETS/ksud" || true
 
 if [ -n "$KO" ]; then
     [ -f "$KO" ] || { echo "找不到 $KO"; exit 1; }
-    cp "$KO" "$ASSETS/kernelsu.ko"
 fi
 
-bash "$ROOT/ksu-build/update_app_assets.sh" "$ASSETS/kernelsu.ko" "" "$VCODE"
+# ko 交给 update_app_assets 拷贝（它会跳过同一文件的 cp）
+# 第二个参数用 "-" 表示不换 Manager（避免依赖空参数，WSL 会吞掉空参数）
+bash "$ROOT/ksu-build/update_app_assets.sh" "${KO:-$ASSETS/kernelsu.ko}" "-" "$VCODE"
 echo "上游组件已更新：manager=$(basename "$MANAGER") ksud=$(stat -c %s "$ASSETS/ksud") bytes versionCode=$VCODE"

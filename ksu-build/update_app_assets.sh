@@ -17,10 +17,16 @@ KSU_VERSION="${3:-}"
 
 [ -f "$KO" ] || { echo "找不到 $KO"; exit 1; }
 
-cp "$KO" "$ROOT/app/src/main/assets/ksu/kernelsu.ko"
-if [ -n "$MANAGER" ]; then
+DEST_KO="$ROOT/app/src/main/assets/ksu/kernelsu.ko"
+if [ "$(realpath "$KO")" != "$(realpath "$DEST_KO")" ]; then
+    cp "$KO" "$DEST_KO"
+fi
+if [ -n "$MANAGER" ] && [ "$MANAGER" != "-" ]; then
     [ -f "$MANAGER" ] || { echo "找不到 $MANAGER"; exit 1; }
-    cp "$MANAGER" "$ROOT/app/src/main/assets/ksu/manager.apk"
+    DEST_APK="$ROOT/app/src/main/assets/ksu/manager.apk"
+    if [ "$(realpath "$MANAGER")" != "$(realpath "$DEST_APK")" ]; then
+        cp "$MANAGER" "$DEST_APK"
+    fi
 fi
 
 SIZE=$(stat -c %s "$ROOT/app/src/main/assets/ksu/kernelsu.ko")
