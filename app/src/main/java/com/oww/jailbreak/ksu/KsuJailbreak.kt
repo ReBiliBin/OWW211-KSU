@@ -174,8 +174,9 @@ private const val DF_PKG = "com.furruka.ghost"
         // 现在 KSU 已经接管，用 root 做这件事是安全的。
         step(11, "停用 DF 载荷")
         val dfOff = runRoot(
-            "am force-stop $DF_PKG 2>/dev/null; " +
-                "pm clear $DF_PKG >/dev/null 2>&1; " +
+            "sleep 2; am force-stop $DF_PKG 2>/dev/null; " +
+                // 不要 pm clear：清数据会让包管理器扫描/删除载荷目录，实测当场 OOM。
+                // disable-user 已经能阻止 P2Service 复活重喷。
                 "pm disable-user $DF_PKG >/dev/null 2>&1; " +
                 "echo __DF__\$(pm list packages -d 2>/dev/null | grep -c $DF_PKG)",
             60_000,
