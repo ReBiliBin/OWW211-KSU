@@ -206,7 +206,7 @@ object KsuJailbreak {
             append("echo __DEPLOY_OK__; ")
             append("grep -q '^kernelsu ' /proc/modules || insmod ")
                 .append(KsuAssets.MODULE_STAGE).append(' ').append(KsuAssets.INSMOD_PARAMS).append("; ")
-            append("echo __MOD__\\$(grep -c '^kernelsu ' /proc/modules)")
+            append("echo __MOD__\$(grep -c '^kernelsu ' /proc/modules)")
         }
         val r = runRoot(cmd, 120_000)
         com.oww.jailbreak.JbLog.line(
