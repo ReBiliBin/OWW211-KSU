@@ -120,7 +120,14 @@ class MainActivity : Activity() {
         log.append(line).append('\n')
         if (log.length > 20000) log.delete(0, log.length - 20000)
         logView.text = log
-        runCatching { java.io.File(filesDir, "jailbreak.log").appendText(line + "\n") }
+        // 每次写都 fsync：设备 panic 时脏页会丢，日志尾部必须可靠落盘
+        runCatching {
+            java.io.FileOutputStream(java.io.File(filesDir, "jailbreak.log"), true).use { fos ->
+                fos.write((line + "\n").toByteArray())
+                fos.flush()
+                fos.fd.sync()
+            }
+        }
         // 自动滚到底：日志是流式的，用户不需要手动追
         logScroll.post { logScroll.fullScroll(ScrollView.FOCUS_DOWN) }
     }
