@@ -85,58 +85,45 @@ insmod kernelsu.ko (allow_shell=1 enforce_selinux=0)
   `System is deadlocked on memory`。本 App 在 `ready` 出现后直接跳过 compile。
 - 越狱成功后请尽快 `insmod`：`ready` 到 `insmod` 之间的窗口越长，钩子被回收/写坏的概率越大。
 
-## 跟进新版 sKernelSU（kernelsu.ko 与 Manager 版本必须匹配）
+## 跟进新版 sKernelSU
 
 Manager 来自上游 [sKernelSU](https://github.com/doubledashdot/sKernelSU)。上游发新版后，
-**旧 ko 的 `KSU_VERSION` 会和新 Manager 不匹配**，所以本仓库带了一条自动流水线：
-
-`.github/workflows/ksu-follow.yml`
-
-- 每天 03:00 UTC 轮询上游最新 release（也可在 Actions 页手动 `Run workflow`，可指定 tag）；
-- 若仓库里还没有 `ksu-<上游tag>` release，就用该 tag 的源码 + 本仓库的
-  `ksu-build/`（设备内核配置、`Module.symvers`、OWW211 结构体补丁）编译 `kernelsu.ko`；
-- 用 `ksu-build/verify_ko.py` 校验 vermagic / 导出符号 CRC / 符号版本，不匹配直接失败；
-- 通过后发布 `ksu-<tag>` Release，附上 `kernelsu.ko`、sha256 和上游 Manager APK。
-
-本地手动跑同样的流程：
-
-```bash
-git clone --depth 1 --branch v3.3.1+83 https://github.com/doubledashdot/sKernelSU.git upstream
-KSU_SRC="$PWD/upstream" ./ksu-build/build_ko.sh
-./ksu-build/update_app_assets.sh dist/kernelsu.ko <新版 Manager.apk>
-./gradlew assembleDebug
-```
+**旧 ko 的 `KSU_VERSION` 会和新 Manager 不匹配**，所以由一条流水线自动跟进。
 
 `ksu-build/` 里的东西为什么必须进仓库：`kernelsu.ko` 的 modversions CRC 只能来自**设备内核**，
 `Module.symvers` 是从设备 `vmlinux.bin` 提取的；`.config` 也是设备 `/proc/config.gz` 的导出。
 用本地编出来的内核去编模块，vermagic/CRC 一定对不上。
 
-## CI 流水线
+本地手动跑同样的流程：
+
+```bash
+git clone --depth 1 --branch v3.3.1+83 https://github.com/doubledashdot/sKernelSU.git upstream
+KSU_SRC="$PWD/upstream" WORK=/tmp/ksu-build ./ksu-build/build_ko.sh
+./ksu-build/update_app_assets.sh dist/kernelsu.ko <新版 Manager.apk> <KSU版本号>
+./gradlew assembleDebug
+```
+
+## Release 与版本号
+
+所有 release 都是给用户装的，命名统一为 **`v0.2.0-<KSU五位版本号>`**：
+
+| 渠道 | Tag | 标题 | 说明 |
+|---|---|---|---|
+| auto | `auto-v0.2.0-32763` | `[AUTO] OWW 越狱 v0.2.0-32763` | 每日自动跟进上游，prerelease；关于页标注「自动构建版」 |
+| formal | `v0.2.0-32763` | `OWW 越狱 v0.2.0-32763` | 手动触发 `channel=formal`，验证过再发 |
+
+### CI 流水线
 
 | Workflow | 触发 | 作用 |
 |---|---|---|
-| `ksu-follow.yml` | 每日 03:00 UTC / 手动 | 跟随 sKernelSU 新 release，编译并校验 `kernelsu.ko`，发布 `ksu-<tag>` |
-| `app-build.yml` | 改动 `app/**`、Gradle 文件的 push / PR | 只构建 debug APK 并上传 artifact，做合并前检查 |
-| `app-release.yml` | 手动 / `ksu-follow` 成功后 | 用**上游最新** Manager + ksud + 自动编出的 ko 打包 APK，发布 `auto-v<版本>` prerelease |
-
-### 自动构建版（非正式）
-
-`app-release.yml` 产出的是「自动构建版」：
-
-- `versionName` 带 `-auto`，例如 `0.2.0-32763-auto`；
-- Release 标题带 `[AUTO]`、标记为 prerelease；
-- App 关于页顶部会显示 **⚠ 自动构建版（非正式发布）**；
-- 组件全部取最新：Manager APK 与 `lib/armeabi-v7a/libksud.so` 来自上游 release，
-  `kernelsu.ko` 来自 `ksu-follow` 的产物。
-
-正式版仍然手工发布：`v0.2.0-<KSU版本>`，附本仓库构建的 APK。
+| `app-build.yml` | 改动 `app/**`、Gradle、workflow 文件的 push / PR | 只构建 debug APK 并上传 artifact，做合并前检查 |
+| `app-release.yml` | 每日 03:00 UTC / 手动（可选 auto 或 formal） | 编对应版本的 ko → 同步最新 Manager/ksud → 打包 APK → 按上表发布 |
 
 本地模拟自动构建：
 
 ```bash
 ./gradlew assembleDebug -PautoBuild=true
 ```
-
 ## 目录结构
 
 ```
