@@ -8,3 +8,5 @@ app/src/main/assets/su.v6 text eol=lf
 *.kt text eol=lf
 *.kts text eol=lf
 gradlew text eol=lf
+ksu-build/*.sh text eol=lf
+ksu-build/*.py text eol=lf

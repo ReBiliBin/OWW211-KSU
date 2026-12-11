@@ -69,6 +69,32 @@ insmod kernelsu.ko (allow_shell=1 enforce_selinux=0)
   `System is deadlocked on memory`。本 App 在 `ready` 出现后直接跳过 compile。
 - 越狱成功后请尽快 `insmod`：`ready` 到 `insmod` 之间的窗口越长，钩子被回收/写坏的概率越大。
 
+## 跟进新版 sKernelSU（kernelsu.ko 与 Manager 版本必须匹配）
+
+Manager 来自上游 [sKernelSU](https://github.com/doubledashdot/sKernelSU)。上游发新版后，
+**旧 ko 的 `KSU_VERSION` 会和新 Manager 不匹配**，所以本仓库带了一条自动流水线：
+
+`.github/workflows/ksu-follow.yml`
+
+- 每天 03:00 UTC 轮询上游最新 release（也可在 Actions 页手动 `Run workflow`，可指定 tag）；
+- 若仓库里还没有 `ksu-<上游tag>` release，就用该 tag 的源码 + 本仓库的
+  `ksu-build/`（设备内核配置、`Module.symvers`、OWW211 结构体补丁）编译 `kernelsu.ko`；
+- 用 `ksu-build/verify_ko.py` 校验 vermagic / 导出符号 CRC / 符号版本，不匹配直接失败；
+- 通过后发布 `ksu-<tag>` Release，附上 `kernelsu.ko`、sha256 和上游 Manager APK。
+
+本地手动跑同样的流程：
+
+```bash
+git clone --depth 1 --branch v3.3.1+83 https://github.com/doubledashdot/sKernelSU.git upstream
+KSU_SRC="$PWD/upstream" ./ksu-build/build_ko.sh
+./ksu-build/update_app_assets.sh dist/kernelsu.ko <新版 Manager.apk>
+./gradlew assembleDebug
+```
+
+`ksu-build/` 里的东西为什么必须进仓库：`kernelsu.ko` 的 modversions CRC 只能来自**设备内核**，
+`Module.symvers` 是从设备 `vmlinux.bin` 提取的；`.config` 也是设备 `/proc/config.gz` 的导出。
+用本地编出来的内核去编模块，vermagic/CRC 一定对不上。
+
 ## 目录结构
 
 ```

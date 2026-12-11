@@ -1,0 +1,140 @@
+name: Follow sKernelSU release
+
+# 上游 doubledashdot/sKernelSU 发布新 release 时，用 OWW211 的设备内核配置
+# 重新编译一份匹配的 kernelsu.ko（Manager 与内核模块版本必须一致）。
+#
+# GitHub 无法被别人的 release 事件直接触发，所以用每日轮询 + 手动触发。
+# 同一个上游 tag 只会发布一次（已存在 ksu-<tag> 就跳过）。
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '上游 sKernelSU tag（留空 = 最新 release）'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: follow-ksu
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 解析上游 release tag
+        id: up
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG=$(curl -fsSL https://api.github.com/repos/doubledashdot/sKernelSU/releases/latest | jq -r .tag_name)
+          fi
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "::error::无法获取上游 release tag"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "上游最新 release: $TAG"
+
+      - name: 是否已发布过
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "ksu-${{ steps.up.outputs.tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "已存在 ksu-${{ steps.up.outputs.tag }}，跳过"
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 安装交叉工具链
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang lld llvm bc flex bison libelf-dev libssl-dev xz-utils python3 jq \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
+
+      - name: 缓存内核源码包
+        if: steps.check.outputs.exists == 'false'
+        uses: actions/cache@v4
+        with:
+          path: .work-kernel/linux-5.4.134.tar.xz
+          key: linux-5.4.134-tar-v1
+
+      - name: 检出 sKernelSU
+        if: steps.check.outputs.exists == 'false'
+        uses: actions/checkout@v4
+        with:
+          repository: doubledashdot/sKernelSU
+          ref: ${{ steps.up.outputs.tag }}
+          path: upstream
+
+      - name: 编译 + 校验 kernelsu.ko
+        if: steps.check.outputs.exists == 'false'
+        env:
+          KSU_SRC: ${{ github.workspace }}/upstream
+        run: bash ksu-build/build_ko.sh
+
+      - name: 下载上游 Manager APK
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p upstream-apks
+          gh release download "${{ steps.up.outputs.tag }}" \
+            --repo doubledashdot/sKernelSU \
+            --dir upstream-apks \
+            --pattern '*.apk' || echo "（该 release 没有 APK 资产，跳过）"
+          ls -lh upstream-apks || true
+
+      - name: 发布 ksu-<tag> release
+        if: steps.check.outputs.exists == 'false'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ksu-${{ steps.up.outputs.tag }}
+          name: OWW211 KernelSU LKM · ${{ steps.up.outputs.tag }}
+          body: |
+            对应上游 sKernelSU release：`${{ steps.up.outputs.tag }}`
+
+            - 目标设备：OPPO Watch 3 Pro（OWW211）/ A.142 / 内核 `5.4.134-perf-00522-gb29f81177a79`
+            - 构建方式：设备内核配置 + 设备 `Module.symvers` + OWW211 结构体补丁
+            - 校验：vermagic、导出符号 CRC、符号版本全部与设备内核一致（`ksu-build/verify_ko.py`）
+
+            **同步进 App（可选，二选一）**
+            ```bash
+            ./ksu-build/update_app_assets.sh kernelsu.ko <新版 Manager.apk>
+            ./gradlew assembleDebug
+            ```
+            或者只替换 `app/src/main/assets/ksu/kernelsu.ko`，并把
+            `KsuJailbreak.kt` 的 `EXPECTED_SIZE[MODULE]` 与 `KsuAssets.MODULE_SHA256`
+            改成新文件的尺寸/哈希。
+
+            仅支持上述内核，其它内核请勿加载。
+          files: |
+            dist/kernelsu.ko
+            dist/kernelsu.ko.sha256
+            upstream-apks/*.apk
+          fail_on_unmatched_files: false
+
+      - name: 汇总
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          {
+            echo "### OWW211 kernelsu.ko · ${{ steps.up.outputs.tag }}"
+            echo '```'
+            sha256sum dist/kernelsu.ko
+            ls -l dist/kernelsu.ko
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

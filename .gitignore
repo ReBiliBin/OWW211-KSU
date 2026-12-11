@@ -15,6 +15,10 @@ app/release/
 *.keystore
 sign.properties
 
+# ko 构建中间产物 / 产物
+.work-kernel/
+dist/
+
 # 系统
 .DS_Store
 Thumbs.db
