@@ -84,6 +84,15 @@ object KsuJailbreak {
         val prestaged = prestageForShell(ctx, KsuAssets.MODULE, KsuAssets.MODULE_STAGE) and
             prestageForShell(ctx, KsuAssets.KSUD, KsuAssets.KSUD_STAGE) and
             prestageForShell(ctx, KsuAssets.BUSYBOX, KsuAssets.BUSYBOX_STAGE)
+        // sumyd：提权脚本 ready 后由 r.sh 以 root 启动，mlock 钩子页
+        runCatching {
+            Shell.writeStream(
+                "/data/local/tmp/sumyd",
+                ctx.assets.open("sumyd"),
+                "755",
+                deadlineMillis = 60_000,
+            )
+        }
         com.oww.jailbreak.JbLog.line("[prestage] ko/ksud/busybox " + if (prestaged) "已就位（喷写前）" else "未全部就位")
 
         // ---- 2..9. 引导：直接复用 SMOW 原版提权流程（一行未改） ----
