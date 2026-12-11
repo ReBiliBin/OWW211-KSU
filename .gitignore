@@ -11,6 +11,7 @@ captures/
 # 本地产物
 app/release/
 *.apk
+!app/src/main/assets/ksu/manager.apk
 *.aab
 *.keystore
 sign.properties

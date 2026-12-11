@@ -111,6 +111,32 @@ KSU_SRC="$PWD/upstream" ./ksu-build/build_ko.sh
 `Module.symvers` 是从设备 `vmlinux.bin` 提取的；`.config` 也是设备 `/proc/config.gz` 的导出。
 用本地编出来的内核去编模块，vermagic/CRC 一定对不上。
 
+## CI 流水线
+
+| Workflow | 触发 | 作用 |
+|---|---|---|
+| `ksu-follow.yml` | 每日 03:00 UTC / 手动 | 跟随 sKernelSU 新 release，编译并校验 `kernelsu.ko`，发布 `ksu-<tag>` |
+| `app-build.yml` | 改动 `app/**`、Gradle 文件的 push / PR | 只构建 debug APK 并上传 artifact，做合并前检查 |
+| `app-release.yml` | 手动 / `ksu-follow` 成功后 | 用**上游最新** Manager + ksud + 自动编出的 ko 打包 APK，发布 `auto-v<版本>` prerelease |
+
+### 自动构建版（非正式）
+
+`app-release.yml` 产出的是「自动构建版」：
+
+- `versionName` 带 `-auto`，例如 `0.2.0-32763-auto`；
+- Release 标题带 `[AUTO]`、标记为 prerelease；
+- App 关于页顶部会显示 **⚠ 自动构建版（非正式发布）**；
+- 组件全部取最新：Manager APK 与 `lib/armeabi-v7a/libksud.so` 来自上游 release，
+  `kernelsu.ko` 来自 `ksu-follow` 的产物。
+
+正式版仍然手工发布：`v0.2.0-<KSU版本>`，附本仓库构建的 APK。
+
+本地模拟自动构建：
+
+```bash
+./gradlew assembleDebug -PautoBuild=true
+```
+
 ## 目录结构
 
 ```

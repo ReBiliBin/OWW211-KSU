@@ -45,6 +45,15 @@ class AboutActivity : Activity() {
             text = ABOUT
                 .replace("__VERSION__", vName)
                 .replace("__KSU__", KsuAssets.MANAGER_VERSION_CODE.toString())
+                .replace(
+                    "__AUTO__",
+                    if (BuildConfig.AUTO_BUILD) {
+                        "\n⚠ 自动构建版（非正式发布）\n" +
+                            "组件取自上游最新 release，未经逐台验证，仅供测试。\n"
+                    } else {
+                        ""
+                    },
+                )
             setLineSpacing(0f, 1.15f)
             setPadding(0, dp(10), 0, dp(10))
             // GitHub 链接可点
@@ -66,6 +75,7 @@ class AboutActivity : Activity() {
     private companion object {
         val ABOUT = """
 OWW 越狱 __VERSION__
+__AUTO__
 为 OPPO Watch 3 Pro（OWW211 / Android 11 / 5.4.134-00522）
 在手表本机加载 KernelSU 临时 root。
 

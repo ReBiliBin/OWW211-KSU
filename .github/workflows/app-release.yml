@@ -1,0 +1,114 @@
+name: App auto release (latest KernelSU)
+
+# 自动构建版：取上游最新 release 的 Manager/ksud + 本仓库流水线编出的 ko，
+# 打包一个带 auto 标记的 APK 并发布为 prerelease。
+#
+# 触发：手动，或 "Follow sKernelSU release" 成功之后自动跑。
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Follow sKernelSU release"]
+    types: [completed]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: app-auto-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: 安装 Android SDK 37
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: 解析上游最新 tag
+        id: up
+        run: |
+          set -euo pipefail
+          TAG=$(curl -fsSL https://api.github.com/repos/doubledashdot/sKernelSU/releases/latest | jq -r .tag_name)
+          [ -n "$TAG" ] && [ "$TAG" != "null" ] || { echo "::error::无法获取上游 tag"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "上游: $TAG"
+
+      - name: 取对应版本的 kernelsu.ko
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          gh release download "ksu-${{ steps.up.outputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" --dir dist --pattern 'kernelsu.ko' \
+            || { echo "::error::缺少 ksu-${{ steps.up.outputs.tag }} release，请先跑 Follow sKernelSU release"; exit 1; }
+          ls -l dist/kernelsu.ko
+
+      - name: 下载上游 Manager APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p upstream-apks
+          gh release download "${{ steps.up.outputs.tag }}" \
+            --repo doubledashdot/sKernelSU --dir upstream-apks --pattern '*.apk'
+          ls -lh upstream-apks
+
+      - name: 同步资产（manager/ksud/ko + 版本号）
+        run: |
+          set -euo pipefail
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort | tail -1)
+          APK=$(ls upstream-apks/*.apk | head -1)
+          bash ksu-build/update_upstream.sh "$APK" dist/kernelsu.ko "$AAPT2"
+          echo "资产已更新："
+          ls -lh app/src/main/assets/ksu
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: 构建 auto 版
+        run: ./gradlew --no-daemon --console=plain assembleDebug -PautoBuild=true
+
+      - name: 命名产物
+        id: out
+        run: |
+          set -euo pipefail
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort | tail -1)
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          VNAME=$("$AAPT2" dump badging "$APK" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p" | head -1)
+          cp "$APK" "OWW-Jailbreak-${VNAME}.apk"
+          sha256sum "OWW-Jailbreak-${VNAME}.apk" | tee sha256.txt
+          echo "vname=$VNAME" >> "$GITHUB_OUTPUT"
+
+      - name: 发布 prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          V="${{ steps.out.outputs.vname }}"
+          printf '%s\n' \
+            '自动构建版（非正式发布）。' \
+            '' \
+            "- 组件：sKernelSU \`${{ steps.up.outputs.tag }}\` 的 Manager / ksud，以及本流水线编出的 \`kernelsu.ko\`" \
+            '- 目标：OWW211 / A.142 / 5.4.134-perf-00522-gb29f81177a79' \
+            '- 未经逐台验证，仅供测试；关于页会标注「自动构建版」' \
+            '- 正式版请使用 `v0.2.0-<KSU版本>` 的 release' \
+            '' \
+            "安装：\`adb install -r -g OWW-Jailbreak-${V}.apk\`" \
+            > notes.md
+          gh release create "auto-${V}" "OWW-Jailbreak-${V}.apk" sha256.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "[AUTO] OWW 越狱 ${V}" \
+            --prerelease \
+            --notes-file notes.md

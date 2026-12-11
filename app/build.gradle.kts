@@ -9,6 +9,9 @@ val ksuVersion = file("src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt")
     ?.groupValues?.get(1)
     ?: error("无法从 KsuAssets.kt 读取 MANAGER_VERSION_CODE")
 
+// 自动构建版：CI 用最新 ko / Manager / ksud 打包，界面标注"非正式版"
+val autoBuild = (project.findProperty("autoBuild") as String?)?.toBoolean() == true
+
 android {
     namespace = "com.oww.jailbreak"
     compileSdk {
@@ -21,13 +24,19 @@ android {
         minSdk = 30
         targetSdk = 37
         versionCode = 20_000 + ksuVersion.toInt()
-        versionName = "0.2.0-$ksuVersion"
+        versionName = "0.2.0-$ksuVersion" + if (autoBuild) "-auto" else ""
+
+        buildConfigField("boolean", "AUTO_BUILD", autoBuild.toString())
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     packaging {
