@@ -8,6 +8,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.oww.jailbreak.ksu.KsuAssets
 
 /**
  * 隐藏的关于页：主页点大标题进入。
@@ -38,7 +39,12 @@ class AboutActivity : Activity() {
             textSize = 11f
             setTextColor(0xFF333333.toInt())
             gravity = Gravity.START
+            val vName = runCatching {
+                packageManager.getPackageInfo(packageName, 0).versionName
+            }.getOrNull() ?: "?"
             text = ABOUT
+                .replace("__VERSION__", vName)
+                .replace("__KSU__", KsuAssets.MANAGER_VERSION_CODE.toString())
             setLineSpacing(0f, 1.15f)
             setPadding(0, dp(10), 0, dp(10))
             // GitHub 链接可点
@@ -59,12 +65,15 @@ class AboutActivity : Activity() {
 
     private companion object {
         val ABOUT = """
-OWW 越狱
+OWW 越狱 __VERSION__
 为 OPPO Watch 3 Pro（OWW211 / Android 11 / 5.4.134-00522）
 在手表本机加载 KernelSU 临时 root。
 
 作者
 IceButBin With Gemini&Deepseek
+
+内置 KernelSU
+__KSU__（Manager 与内核模块版本一致）
 
 项目主页
 https://github.com/ReBiliBin/OWW211-KSU

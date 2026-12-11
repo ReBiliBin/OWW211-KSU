@@ -45,6 +45,22 @@
 
 AGP 9.4.1 自带 Kotlin 支持，**不要**再添加 `org.jetbrains.kotlin.android` 插件（会直接报错）。
 
+### 版本号规则
+
+App 的版本号跟随内置 KernelSU 版本：
+
+```
+v0.2.0-32763
+  │     └── 内置 KernelSU / Manager 的五位版本号（取自 KsuAssets.MANAGER_VERSION_CODE）
+  └──────── 本项目的功能版本
+```
+
+- `versionName` / Release tag 都按这个格式；
+- 更新 ko/Manager 后只需改 `KsuAssets.MANAGER_VERSION_CODE`（`ksu-build/update_app_assets.sh`
+  会同步 ko 尺寸与 SHA，但版本号需跟着上游 release 手动填），Gradle 会自动拼出版本号与
+  `versionCode = 20000 + KSU版本`；
+- 只有 App 自身功能变化时才递增前面的 `0.2.x`。
+
 ## 工作原理（简述）
 
 ```

@@ -2,6 +2,13 @@ plugins {
     id("com.android.application")
 }
 
+// 版本号跟内置 KernelSU 走：v0.2.0-32763（前面是我们的版本，后面是 KSU 版本）
+val ksuVersion = file("src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt")
+    .readText()
+    .let { Regex("MANAGER_VERSION_CODE\\s*=\\s*(\\d+)").find(it) }
+    ?.groupValues?.get(1)
+    ?: error("无法从 KsuAssets.kt 读取 MANAGER_VERSION_CODE")
+
 android {
     namespace = "com.oww.jailbreak"
     compileSdk {
@@ -13,8 +20,8 @@ android {
         applicationId = "com.oww.jailbreak"
         minSdk = 30
         targetSdk = 37
-        versionCode = 20
-        versionName = "0.2.0"
+        versionCode = 20_000 + ksuVersion.toInt()
+        versionName = "0.2.0-$ksuVersion"
     }
 
     buildTypes {
