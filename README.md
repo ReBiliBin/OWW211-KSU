@@ -125,7 +125,7 @@ versionCode = 2032763                （0.2.0 -> 20，再拼 32763）
 |---|---|---|
 | `app-build.yml` | 改动 `app/**`、Gradle、workflow 的 push / PR | 只构建 debug APK 并上传 artifact，**不发版** |
 | `ksu-sync.yml` | 每日 03:00 UTC / 手动 | 上游 versionCode 变新时才动作：编 ko、取上游 Manager + `ksud-armv7-linux-androideabi`、更新资产与常量，然后**开 PR**（不直接改 main） |
-| `app-release.yml` | 手动 | auto：跟随上游现场构建并发布 prerelease；formal：只从 main 构建正式版 |
+| `app-release.yml` | 合并 sync PR / 手动 | 合并后自动发正式版；手动可发 auto（跟随上游）或 formal |
 
 ### 为什么同步走 PR
 
@@ -134,7 +134,8 @@ CI 编出来的 `kernelsu.ko` 与人工验证过的那份**字节不同**（构�
 
 1. `ksu-sync` 只开 PR，PR 正文里写明设备验证清单；
 2. 人工在手表上跑通（`__MOD__1`、`su -c id` = `u:r=ksu:s0`、Manager 加冕）后合并；
-3. 合并后 main 上的资产就是验证过的，`formal` 从 main 构建即可。
+3. 合并后 main 上的资产就是验证过的；`ksu-build/synced-version.txt` 变化会**自动触发正式版发布**
+   （`app-release.yml` 的 push 触发，只认这个标记文件，改其它文件不会误发）。
 
 `ksud` 必须用上游 release 的 `ksud-armv7-linux-androideabi`（3,970,912 B），
 **不要**从 Manager APK 里解 `libksud.so`（2,989,068 B，行为不同）。

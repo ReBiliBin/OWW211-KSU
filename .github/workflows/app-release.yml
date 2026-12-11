@@ -23,6 +23,11 @@ on:
         description: 'formal 渠道必须输入：verified'
         required: false
         type: string
+  # 合并 sync PR 后自动发正式版：只在这个标记文件变化时触发
+  push:
+    branches: [main]
+    paths:
+      - 'ksu-build/synced-version.txt'
 
 permissions:
   contents: write
@@ -38,11 +43,23 @@ jobs:
     timeout-minutes: 150
     steps:
       - name: formal 渠道校验
-        if: inputs.channel == 'formal'
+        if: inputs.channel == 'formal' && github.event_name != 'push'
         run: |
           set -euo pipefail
           if [ "${{ inputs.confirm }}" != "verified" ]; then
             echo "::error::formal 渠道需要 confirm=verified（先合并 Sync PR 并在设备上验证）"
+            exit 1
+          fi
+
+      - name: 合并触发校验（push）
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          MARK=$(cat ksu-build/synced-version.txt | tr -d '[:space:]')
+          CUR=$(sed -n 's/.*MANAGER_VERSION_CODE *= *\([0-9]*\).*/\1/p' app/src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt | head -1)
+          echo "marker=$MARK repo=$CUR"
+          if [ "$MARK" != "$CUR" ]; then
+            echo "::error::标记文件与仓库版本不一致，拒绝自动发版"
             exit 1
           fi
 
@@ -71,7 +88,7 @@ jobs:
             || "$SDKMGR" --channel=3 "platforms;android-37.0" "build-tools;37.0.0"
 
       - name: 解析上游 release（auto）
-        if: inputs.channel == 'auto'
+        if: github.event_name == 'workflow_dispatch' && inputs.channel == 'auto'
         id: up
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -90,7 +107,7 @@ jobs:
           echo "aapt2=$AAPT2" >> "$GITHUB_OUTPUT"
 
       - name: 上游与仓库版本比较（auto）
-        if: inputs.channel == 'auto'
+        if: github.event_name == 'workflow_dispatch' && inputs.channel == 'auto'
         id: cmp
         run: |
           REPO=$(sed -n 's/.*MANAGER_VERSION_CODE *= *\([0-9]*\).*/\1/p' app/src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt | head -1)
@@ -101,7 +118,7 @@ jobs:
           fi
 
       - name: 安装内核工具链（auto 且需要新 ko）
-        if: inputs.channel == 'auto' && steps.cmp.outputs.need == 'true'
+        if: github.event_name == 'workflow_dispatch' && inputs.channel == 'auto' && steps.cmp.outputs.need == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -109,7 +126,7 @@ jobs:
             gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi
 
       - name: 检出上游源码（auto）
-        if: inputs.channel == 'auto' && steps.cmp.outputs.need == 'true'
+        if: github.event_name == 'workflow_dispatch' && inputs.channel == 'auto' && steps.cmp.outputs.need == 'true'
         uses: actions/checkout@v4
         with:
           repository: doubledashdot/sKernelSU
@@ -117,14 +134,14 @@ jobs:
           path: upstream
 
       - name: 编译 ko（auto）
-        if: inputs.channel == 'auto' && steps.cmp.outputs.need == 'true'
+        if: github.event_name == 'workflow_dispatch' && inputs.channel == 'auto' && steps.cmp.outputs.need == 'true'
         env:
           KSU_SRC: ${{ github.workspace }}/upstream
           WORK: ${{ runner.temp }}/kernel-build
         run: bash ksu-build/build_ko.sh
 
       - name: 同步资产到工作区（auto，不提交）
-        if: inputs.channel == 'auto' && steps.cmp.outputs.need == 'true'
+        if: github.event_name == 'workflow_dispatch' && inputs.channel == 'auto' && steps.cmp.outputs.need == 'true'
         run: |
           bash ksu-build/update_upstream.sh \
             "${{ steps.up.outputs.apk }}" \
@@ -176,7 +193,7 @@ jobs:
         run: |
           set -euo pipefail
           V="${{ steps.out.outputs.vname }}"
-          KSU="${{ steps.up.outputs.vcode || '仓库版本' }}"
+          KSU=$(sed -n 's/.*MANAGER_VERSION_CODE *= *\([0-9]*\).*/\1/p' app/src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt | head -1)
           {
             echo "**内置 KernelSU：$KSU**"
             echo ""
@@ -213,14 +230,14 @@ jobs:
         run: |
           set -euo pipefail
           V="${{ steps.out.outputs.vname }}"
-          if [ "${{ inputs.channel }}" = "formal" ]; then
-            TAG="v${V}"
-            TITLE="OWW 越狱 v${V}"
-            PRE=""
-          else
+          if [ "${{ inputs.channel }}" = "auto" ]; then
             TAG="auto-v${V}"
             TITLE="[AUTO] OWW 越狱 v${V}"
             PRE="--prerelease"
+          else
+            TAG="v${V}"
+            TITLE="OWW 越狱 v${V}"
+            PRE=""
           fi
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "已存在 $TAG，跳过发布"

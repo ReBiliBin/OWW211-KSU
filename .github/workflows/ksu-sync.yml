@@ -114,6 +114,8 @@ jobs:
             upstream-dist/ksud-armv7-linux-androideabi \
             dist/kernelsu.ko \
             "${{ steps.up.outputs.aapt2 }}"
+          # 标记文件：合并该 PR 后，app-release 的 push 触发据此判定"这是同步提交"
+          echo "${{ steps.up.outputs.vcode }}" > ksu-build/synced-version.txt
           ls -l app/src/main/assets/ksu
           git diff --stat
 
@@ -125,7 +127,7 @@ jobs:
           branch: ci/ksu-${{ steps.up.outputs.vcode }}
           delete-branch: true
           title: "chore(ksu): sync KernelSU ${{ steps.up.outputs.vcode }}"
-          commit-message: "chore(ksu): sync KernelSU ${{ steps.up.outputs.vcode }} [skip ci]"
+          commit-message: "chore(ksu): sync KernelSU ${{ steps.up.outputs.vcode }}"
           body: |
             上游 sKernelSU release：`${{ steps.up.outputs.tag }}`（versionCode `${{ steps.up.outputs.vcode }}`）
 
@@ -144,6 +146,7 @@ jobs:
             app/src/main/assets/ksu
             app/src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt
             app/src/main/java/com/oww/jailbreak/ksu/KsuJailbreak.kt
+            ksu-build/synced-version.txt
 
       - name: 上传 ko 产物
         if: steps.cmp.outputs.need == 'true'
