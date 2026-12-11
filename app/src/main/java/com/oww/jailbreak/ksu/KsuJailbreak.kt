@@ -147,15 +147,6 @@ private const val DF_PKG = "com.furruka.ghost"
             )
         }
 
-        // 部署完成后清掉 /data/local/tmp 里的暂存文件，释放页缓存
-        runCatching {
-            runRoot(
-                "rm -f " + KsuAssets.MODULE_STAGE + " " + KsuAssets.KSUD_STAGE + " " +
-                    KsuAssets.BUSYBOX_STAGE + "; sync",
-                20_000,
-            )
-        }
-
         // ---- 11. 追加：校验 KSU ----
         step(11, "校验 KernelSU 内核通道")
         val suCheck = verifySu()
@@ -166,22 +157,6 @@ private const val DF_PKG = "com.furruka.ghost"
                     "请打开 KernelSU Manager 查看状态，或重启后重试。",
             )
         }
-
-        // ---- 11.5 停用 DF 载荷（必须做，否则 35~90 秒后必重启）----
-        // DF app 不会自己退出：P2Service 复活后会反复重写 t065 blk0，把 liblog 里的
-        // h1 钩子写坏 → init 踩坏 trampoline → SIGABRT → 整机重启。
-        // 之前把 pm clear/disable 放在提权脚本收尾，等于在最危险的窗口里动它；
-        // 现在 KSU 已经接管，用 root 做这件事是安全的。
-        step(11, "停用 DF 载荷")
-        val dfOff = runRoot(
-            "sleep 2; am force-stop $DF_PKG 2>/dev/null; " +
-                // 不要 pm clear：清数据会让包管理器扫描/删除载荷目录，实测当场 OOM。
-                // disable-user 已经能阻止 P2Service 复活重喷。
-                "pm disable-user $DF_PKG >/dev/null 2>&1; " +
-                "echo __DF__\$(pm list packages -d 2>/dev/null | grep -c $DF_PKG)",
-            60_000,
-        )
-        com.oww.jailbreak.JbLog.line("[df] " + dfOff.out.replace('\n', '|'))
 
         // ---- 12. 追加：Manager ----
         step(12, "检查 KernelSU Manager")
