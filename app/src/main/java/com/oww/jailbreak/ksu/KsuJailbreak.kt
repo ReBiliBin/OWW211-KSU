@@ -141,11 +141,9 @@ object KsuJailbreak {
 
         runCatching { RootBridge.closeQuietly() }
         step(13, "完成")
-        // 越狱成功后自动拉起 Manager（用户要求）；等一秒让内存回落再开。
-        if (managerOk) {
-            kotlinx.coroutines.delay(1_000)
-            launchManager(ctx)
-        }
+        // 不在越狱流程里自动拉起 Manager：刚 insmod 完内存最紧，
+        // 拉起 13MB 的 Manager 会直接 OOM 重启（实测）。交给 MainActivity
+        // 在界面刷新后延迟、且检查内存再打开。
         return Result(
             true,
             buildString {

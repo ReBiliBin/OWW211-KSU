@@ -193,6 +193,7 @@ class MainActivity : Activity() {
                 }
                 appendLog(result.message)
                 setStatus(if (result.ok) "越狱成功" else "越狱未完成", result.ok)
+                if (result.ok) scheduleManagerLaunch()
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -201,6 +202,30 @@ class MainActivity : Activity() {
                 jailbreakButton.isEnabled = true
                 refresh()
             }
+        }
+    }
+
+    /**
+     * 越狱成功后延迟打开 Manager。
+     *
+     * 不能紧接着 insmod 就开：刚 Permissive + 加载模块时内存最紧，
+     * 直接拉起 13MB 的 Manager 会 OOM 重启（实测在 KSU 13/13 后必现）。
+     * 这里等 15 秒并检查 MemAvailable，内存不够就只提示，不冒险。
+     */
+    private fun scheduleManagerLaunch() {
+        scope.launch {
+            appendLog("15 秒后自动打开 KernelSU…")
+            kotlinx.coroutines.delay(15_000)
+            val availKb = runCatching {
+                java.io.File("/proc/meminfo").readLines()
+                    .firstOrNull { it.startsWith("MemAvailable:") }
+                    ?.filter { it.isDigit() }?.toLong()
+            }.getOrNull() ?: 0L
+            if (availKb in 1..250_000) {
+                appendLog("可用内存偏低（${availKb / 1024} MB），跳过自动打开；请手动点「打开 KERNELSU」")
+                return@launch
+            }
+            openManager()
         }
     }
 
