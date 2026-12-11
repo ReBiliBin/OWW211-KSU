@@ -105,6 +105,20 @@ private const val DF_PKG = "com.furruka.ghost"
             return Result(false, "uid0 通道没有响应，已停止（未写入内核模块）。请重启手表后重试。")
         }
 
+        // ---- 9.5 抓取上一次崩溃日志（只有拿到 uid0 才读得到 pstore/dmesg）----
+        // 设备 panic 重启后，普通 shell 读不到 /sys/fs/pstore；这里借 root 把上次的
+        // 崩溃特征写进 App 日志，下一次失败就能看到原因。
+        step(9, "抓取上次崩溃日志")
+        val crash = runRoot(
+            "echo __PSTORE__; tail -n 120 /sys/fs/pstore/dmesg-ramoops-0 2>/dev/null " +
+                "| grep -aE 'Kernel panic|Unable to handle|BUG:|PC is at|Call trace|do_one_initcall|init_module|kernelsu|KernelSU' " +
+                "| tail -n 30; " +
+                "echo __DMESG__; dmesg 2>/dev/null " +
+                "| grep -aE 'KernelSU|kernelsu|panic|BUG:|oom' | tail -n 20",
+            40_000,
+        )
+        com.oww.jailbreak.JbLog.line("[crash] " + crash.out.takeLast(3_000).replace("\n", "\n   "))
+
         // ---- 10. 部署 + insmod（与电脑端顺序一致：先放 ksud/busybox，再 insmod）----
         // 电脑端 load_kernelsu.sh 是 [4/6] 部署用户态 → [5/6] insmod；
         // 我们之前改成"先 insmod 后部署"，实测 insmod 返回 0 后设备仍会重启。
