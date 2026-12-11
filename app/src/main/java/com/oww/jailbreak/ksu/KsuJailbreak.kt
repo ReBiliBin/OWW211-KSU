@@ -32,7 +32,7 @@ object KsuJailbreak {
 
     /** 内置资产的精确字节数，用来在设备端确认写入没有被截断。 */
     private val EXPECTED_SIZE = mapOf(
-        KsuAssets.MODULE to 236620L,
+        KsuAssets.MODULE to 236_548L,
         KsuAssets.KSUD to 3_970_912L,
         KsuAssets.BUSYBOX to 1_282_796L,
         KsuAssets.MANAGER to 13_387_080L,
@@ -67,15 +67,8 @@ object KsuJailbreak {
         val channelNeeded = status?.moduleLoaded != true && !channelAlive
 
         // ---- 2..9. 引导：直接复用 SMOW 原版提权流程（一行未改） ----
-        var preStaged = false
         if (channelNeeded) {
             step(2, "使用 SMOW 原版提权流程")
-            // 提前把 ko 放到 /data/local/tmp（uid2000 就能写），
-            // 这样脚本结束后只需要一条 relay 就能 insmod，省掉 stat/重复写入的时间。
-            preStaged = stageModuleForShell(ctx)
-            com.oww.jailbreak.JbLog.line(
-                "[预置] kernelsu.ko " + if (preStaged) "已写入 " + KsuAssets.MODULE_STAGE else "写入失败，稍后重试",
-            )
             val channel = Escalation.run(ctx) { p ->
                 progress(Progress(p.step.coerceIn(1, 9), TOTAL, "提权：" + p.text))
             }
@@ -95,7 +88,7 @@ object KsuJailbreak {
         // 所以先只确保 ko 就位，然后一条命令直接 insmod；ksud/busybox 等 KSU 起来再放。
         step(10, "加载 kernelsu.ko")
         val loaded = status?.moduleLoaded == true ||
-            (if (preStaged) insmodNowFast() else (stageModule(ctx) && insmodNow()))
+            (stageModule(ctx) && insmodNow())
         if (!loaded) {
             return Result(
                 false,
@@ -167,29 +160,7 @@ object KsuJailbreak {
     private suspend fun stageModule(ctx: Context): Boolean =
         stageAsset(ctx, KsuAssets.MODULE, KsuAssets.MODULE_STAGE, "644")
 
-    /** 提权前用 uid2000 shell 直接把 ko 写进 /data/local/tmp（不需要 root 通道）。 */
-    private suspend fun stageModuleForShell(ctx: Context): Boolean = runCatching {
-        Shell.writeStream(
-            KsuAssets.MODULE_STAGE,
-            KsuAssets.open(ctx, KsuAssets.MODULE),
-            "644",
-            deadlineMillis = 120_000,
-        ).ok
-    }.getOrDefault(false)
-
     /** ready 之后的第一条 root 命令：直接 insmod，不做任何多余动作。 */
-    private suspend fun insmodNowFast(): Boolean {
-        val r = runRoot(
-            "insmod " + KsuAssets.MODULE_STAGE + " " + KsuAssets.INSMOD_PARAMS +
-                "; echo __INSMOD_RC__\$?; echo __MOD__\$(grep -c '^kernelsu ' /proc/modules)",
-            90_000,
-        )
-        com.oww.jailbreak.JbLog.line(
-            "[insmod] " + r.out.replace('\n', '|') + (r.err?.let { " err=$it" } ?: ""),
-        )
-        return r.out.contains("__MOD__1")
-    }
-
     private suspend fun insmodNow(): Boolean {
         val cmd = buildString {
             append("insmod ")

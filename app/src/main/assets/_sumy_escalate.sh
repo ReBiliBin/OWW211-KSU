@@ -220,10 +220,12 @@ R="NO"; [ -f $TMP/.dfr/ready ] && R="YES"
 # （真机验证过）。pm clear 清掉 j292.bin 等残留载荷是关键，仅 disable 不够。
 # 下次提权时 spray_once() 会先 pm enable 解禁，不影响重复提权。
 if [ "$R" = "YES" ]; then
-  # 电脑端 run.sh 结束后不做任何 DF 相关操作。之前的 force-stop / clear / disable
-  # 都验证过会在收尾时诱发重启，这里全部去掉，只 sync 让 ready 落盘。
+  am force-stop $DF >/dev/null 2>&1
+  # 对照实验：电脑端 run.sh 结束后并不清库/禁用 DF app。
+  # 这里先去掉 pm clear / pm disable-user，只保留 force-stop，
+  # 观察是不是"在钩子生效期间清 DF 数据"导致收尾即崩。
   sync
-  say "DF untouched (aligned with PC run.sh)"
+  say "DF force-stopped (clear/disable skipped)"
 fi
 say "end ready=$R enf=`getenforce` up=$(ts)"
 sync
