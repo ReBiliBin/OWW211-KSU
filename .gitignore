@@ -23,3 +23,7 @@ dist/
 # 系统
 .DS_Store
 Thumbs.db
+
+# 签名密钥不要进仓库
+*.jks
+*.keystore

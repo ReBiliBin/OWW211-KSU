@@ -66,7 +66,22 @@ jobs:
         with:
           gradle-version: '9.7.1'
 
+      - name: 配置签名
+        env:
+          KSU_KEYSTORE_B64: ${{ secrets.KSU_KEYSTORE_B64 }}
+        run: |
+          if [ -n "${KSU_KEYSTORE_B64:-}" ]; then
+            echo "$KSU_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/oww-release.jks"
+            echo "KSU_KEYSTORE_PATH=$RUNNER_TEMP/oww-release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::未配置 KSU_KEYSTORE_B64，本次构建使用 debug 签名"
+          fi
+
       - name: 构建 debug APK
+        env:
+          KSU_KEYSTORE_PASSWORD: ${{ secrets.KSU_KEYSTORE_PASSWORD }}
+          KSU_KEY_ALIAS: ${{ secrets.KSU_KEY_ALIAS }}
+          KSU_KEY_PASSWORD: ${{ secrets.KSU_KEY_PASSWORD }}
         run: gradle --no-daemon --console=plain assembleDebug
 
       - name: 读取版本号

@@ -12,6 +12,12 @@ val ksuVersion = file("src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt")
 // 自动构建版：CI 用最新 ko / Manager / ksud 打包，界面标注"非正式版"
 val autoBuild = (project.findProperty("autoBuild") as String?)?.toBoolean() == true
 
+// 固定签名：CI 用 secrets 提供 keystore，本地可用环境变量；都没有则回退 debug 签名
+val ksuKeystorePath = System.getenv("KSU_KEYSTORE_PATH")?.takeIf { File(it).exists() }
+val ksuKeystorePassword = System.getenv("KSU_KEYSTORE_PASSWORD") ?: ""
+val ksuKeyAlias = System.getenv("KSU_KEY_ALIAS") ?: "oww"
+val ksuKeyPassword = System.getenv("KSU_KEY_PASSWORD") ?: ksuKeystorePassword
+
 android {
     namespace = "com.oww.jailbreak"
     compileSdk {
@@ -32,6 +38,27 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
+        }
+    }
+
+    signingConfigs {
+        if (ksuKeystorePath != null) {
+            create("ksu") {
+                storeFile = File(ksuKeystorePath)
+                storePassword = ksuKeystorePassword
+                keyAlias = ksuKeyAlias
+                keyPassword = ksuKeyPassword
+            }
+        }
+    }
+
+    // 有固定 keystore 时，debug 与 release 都用它，保证本地/CI 产物可以互相覆盖安装
+    buildTypes {
+        getByName("debug") {
+            if (ksuKeystorePath != null) signingConfig = signingConfigs.getByName("ksu")
+        }
+        getByName("release") {
+            if (ksuKeystorePath != null) signingConfig = signingConfigs.getByName("ksu")
         }
     }
 

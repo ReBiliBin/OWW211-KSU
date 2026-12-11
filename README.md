@@ -131,6 +131,42 @@ KSU_SRC="$PWD/upstream" WORK=/tmp/ksu-build ./ksu-build/build_ko.sh
 ```bash
 ./gradlew assembleDebug -PautoBuild=true
 ```
+## 签名
+
+默认情况下 AGP 使用**自动生成的 debug keystore**：
+
+- 本地：`~/.android/debug.keystore`（证书 `CN=Android Debug`）；
+- CI：**每次运行都会新生成一个随机 debug keystore**，所以不同次构建、以及 CI 与本地之间签名不同，
+  产物**无法互相覆盖安装**（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。
+
+正式发布前请配置固定签名（生成一次，务必离线备份；丢了就无法给老用户发更新）：
+
+```bash
+keytool -genkeypair -keystore oww-release.jks -alias oww \
+  -keyalg RSA -keysize 2048 -validity 10000 \
+  -dname "CN=OWW211 KSU, O=OWW211, C=CN"
+```
+
+在仓库 Settings → Secrets and variables → Actions 添加：
+
+| Secret | 内容 |
+|---|---|
+| `KSU_KEYSTORE_B64` | `base64 -w0 oww-release.jks` 的输出 |
+| `KSU_KEYSTORE_PASSWORD` | keystore 密码 |
+| `KSU_KEY_ALIAS` | `oww` |
+| `KSU_KEY_PASSWORD` | key 密码 |
+
+配置后 CI 会用固定签名；本地构建同理：
+
+```bash
+export KSU_KEYSTORE_PATH=$PWD/oww-release.jks
+export KSU_KEYSTORE_PASSWORD=...
+export KSU_KEY_ALIAS=oww
+export KSU_KEY_PASSWORD=...
+./gradlew assembleDebug
+```
+
+未配置时流水线会输出一条 warning 并回退 debug 签名。
 ## 目录结构
 
 ```
