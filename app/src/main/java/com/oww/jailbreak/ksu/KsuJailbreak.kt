@@ -203,10 +203,9 @@ private const val DF_PKG = "com.furruka.ghost"
     /** 与电脑端一致：同一个 root shell 里先部署 ksud/busybox，再 insmod。 */
     private suspend fun deployAndLoad(): String {
         val cmd = buildString {
-            // 释放内存（同一进程内，不额外起 relay）
-            append("am kill-all 2>/dev/null; sleep 2; sync; ")
-            append("echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; ")
-            append("echo __FREE__\$(grep MemAvailable /proc/meminfo); ")
+            // 不放 am kill-all / drop_caches：它们会让进程批量退出、唤醒等待队列，
+            // 而这段时间内核链表已经被 DirtyFrag 写坏，实测把这三件事塞进同一条命令
+            // 必崩（日志停在 [KSU 10/13] 且没有任何输出）。回到最纯粹的部署+insmod。
             append("mkdir -p ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR)
             append(' ').append(KsuAssets.KSU_DIR).append("/log /data/adb/modules; ")
             append("cp -f ").append(KsuAssets.KSUD_STAGE).append(' ').append(KsuAssets.KSUD_TARGET).append("; ")
