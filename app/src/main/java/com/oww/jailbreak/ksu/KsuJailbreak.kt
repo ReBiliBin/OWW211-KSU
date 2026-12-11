@@ -105,40 +105,12 @@ private const val DF_PKG = "com.furruka.ghost"
             return Result(false, "uid0 通道没有响应，已停止（未写入内核模块）。请重启手表后重试。")
         }
 
-        // ---- 9.5 抓取上一次崩溃日志（只有拿到 uid0 才读得到 pstore/dmesg）----
-        // 设备 panic 重启后，普通 shell 读不到 /sys/fs/pstore；这里借 root 把上次的
-        // 崩溃特征写进 App 日志，下一次失败就能看到原因。
-        step(9, "抓取上次崩溃日志")
-        val crash = runRoot(
-            "echo __PSTORE__; tail -n 120 /sys/fs/pstore/dmesg-ramoops-0 2>/dev/null " +
-                "| grep -aE 'Kernel panic|Unable to handle|BUG:|PC is at|Call trace|do_one_initcall|init_module|kernelsu|KernelSU' " +
-                "| tail -n 30; " +
-                "echo __DMESG__; dmesg 2>/dev/null " +
-                "| grep -aE 'KernelSU|kernelsu|panic|BUG:|oom' | tail -n 20",
-            40_000,
-        )
-        com.oww.jailbreak.JbLog.line("[crash] " + crash.out.takeLast(3_000).replace("\n", "\n   "))
-
-        // ---- 9.8 释放页缓存 ----
-        // 设备 860MB，pstore 显示上一次崩溃是 "System is deadlocked on memory"。
-        // 此时 r.sh 已经是 root，钩子的作用已经完成；把脏页回写后丢掉页缓存
-        // （含 m.img / 载荷页）能腾出几十 MB，明显降低 insmod 前后的 OOM 概率。
-        step(9, "释放页缓存")
-        val drop = runRoot(
-            "am kill-all 2>/dev/null; sleep 2; " +
-                "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; " +
-                "echo __FREE__\$(grep MemAvailable /proc/meminfo)",
-            40_000,
-        )
-        com.oww.jailbreak.JbLog.line("[drop] " + drop.out.replace('\n', '|'))
-
-        // ---- 10. 部署 + insmod（与电脑端顺序一致：先放 ksud/busybox，再 insmod）----
-        // 电脑端 load_kernelsu.sh 是 [4/6] 部署用户态 → [5/6] insmod；
-        // 我们之前改成"先 insmod 后部署"，实测 insmod 返回 0 后设备仍会重启。
-        // 文件已在喷写前预置好，这里一条 relay 内完成 cp/chmod + insmod。
+        // ---- 10. 钩子落地后只允许一条 relay ----
+        // 每多一条 relay（起一个 Shizuku 进程 + 读写文件）就多一次踩钩子的机会，
+        // 所以把「释放内存 + 部署 ksud/busybox + insmod + 自检」全部合并进同一个 shell。
         step(10, "部署并加载 KernelSU")
-        val loaded = status?.moduleLoaded == true ||
-            ((prestaged || stageModule(ctx)) && deployAndLoad())
+        val deployOut = if (prestaged || stageModule(ctx)) deployAndLoad() else ""
+        val loaded = status?.moduleLoaded == true || deployOut.contains("__MOD__1")
         if (!loaded) {
             return Result(
                 false,
@@ -147,9 +119,13 @@ private const val DF_PKG = "com.furruka.ghost"
             )
         }
 
-        // ---- 11. 追加：校验 KSU ----
+        // ---- 11. 校验：能用刚才那条 relay 的输出就不再多发一条 ----
         step(11, "校验 KernelSU 内核通道")
-        val suCheck = verifySu()
+        val suCheck = if (deployOut.isNotEmpty()) {
+            suCheckFromDeploy(deployOut)
+        } else {
+            verifySu()
+        }
         if (!suCheck.ok) {
             return Result(
                 false,
@@ -225,8 +201,12 @@ private const val DF_PKG = "com.furruka.ghost"
     }
 
     /** 与电脑端一致：同一个 root shell 里先部署 ksud/busybox，再 insmod。 */
-    private suspend fun deployAndLoad(): Boolean {
+    private suspend fun deployAndLoad(): String {
         val cmd = buildString {
+            // 释放内存（同一进程内，不额外起 relay）
+            append("am kill-all 2>/dev/null; sleep 2; sync; ")
+            append("echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; ")
+            append("echo __FREE__\$(grep MemAvailable /proc/meminfo); ")
             append("mkdir -p ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR)
             append(' ').append(KsuAssets.KSU_DIR).append("/log /data/adb/modules; ")
             append("cp -f ").append(KsuAssets.KSUD_STAGE).append(' ').append(KsuAssets.KSUD_TARGET).append("; ")
@@ -238,13 +218,15 @@ private const val DF_PKG = "com.furruka.ghost"
             append("echo __DEPLOY_OK__; ")
             append("grep -q '^kernelsu ' /proc/modules || insmod ")
                 .append(KsuAssets.MODULE_STAGE).append(' ').append(KsuAssets.INSMOD_PARAMS).append("; ")
-            append("echo __MOD__\$(grep -c '^kernelsu ' /proc/modules)")
+            append("echo __MOD__\$(grep -c '^kernelsu ' /proc/modules); ")
+            append("echo __VER__\$(/data/adb/ksud debug version 2>/dev/null | head -1); ")
+            append("echo __E__\$(getenforce)")
         }
         val r = runRoot(cmd, 120_000)
         com.oww.jailbreak.JbLog.line(
             "[deploy+insmod] " + r.out.replace('\n', '|') + (r.err?.let { " err=$it" } ?: ""),
         )
-        return r.out.contains("__MOD__1")
+        return r.out
     }
 
     /** KSU 已经接管后再慢慢部署 ksud / busybox。 */
@@ -281,6 +263,21 @@ private const val DF_PKG = "com.furruka.ghost"
         val kernelVersion: String,
         val selinux: String,
     )
+
+    /** 从 deploy+insmod 那条 relay 的输出里解析版本与 SELinux，避免再发一条命令。 */
+    private fun suCheckFromDeploy(out: String): SuCheck {
+        fun field(name: String): String =
+            Regex("__" + name + "__([^\\n]*)").find(out)?.groupValues?.get(1)?.trim().orEmpty()
+        val mod = field("MOD")
+        val ver = field("VER").substringAfter("Kernel Version:", field("VER")).trim()
+        val enf = field("E")
+        return SuCheck(
+            ok = mod == "1",
+            detail = "模块=$mod 版本=$ver",
+            kernelVersion = ver,
+            selinux = enf,
+        )
+    }
 
     private suspend fun verifySu(): SuCheck {
         // uid2000 shell 通道可用时才能真正验证 `su`（allow_shell=1 只放行 shell 域）；
