@@ -47,6 +47,10 @@ echo "==> olddefconfig / modules_prepare"
 "${KMAKE[@]}" olddefconfig
 "${KMAKE[@]}" modules_prepare
 
+# modules_prepare 不会生成 SELinux 的 flask.h / av_permissions.h，
+# 而 KSU 的 ksu.c 会 include security/selinux/include/avc_ss.h。
+"${KMAKE[@]}" security/selinux/
+
 # modversions CRC 必须来自设备内核，不能用本地编出来的
 tr -d '\r' < "$BUILD/Module.symvers" > ./Module.symvers
 
