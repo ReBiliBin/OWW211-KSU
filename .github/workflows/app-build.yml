@@ -37,7 +37,13 @@ jobs:
       - name: 安装 Android SDK 37
         run: |
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
+          sdkmanager --list 2>/dev/null | grep -E 'android-37|build-tools;37' | head -20 || true
+          # Android 17 目前可能只在 preview/canary channel 里
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" \
+            || sdkmanager --channel=3 "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: 确保脚本可执行
+        run: chmod +x gradlew ksu-build/*.sh
 
       - uses: gradle/actions/setup-gradle@v4
 

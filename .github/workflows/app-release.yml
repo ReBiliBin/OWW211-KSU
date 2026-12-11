@@ -36,7 +36,11 @@ jobs:
       - name: 安装 Android SDK 37
         run: |
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" \
+            || sdkmanager --channel=3 "platforms;android-37.0" "build-tools;37.0.0"
+
+      - name: 确保脚本可执行
+        run: chmod +x gradlew ksu-build/*.sh
 
       - name: 解析上游最新 tag
         id: up
