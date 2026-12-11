@@ -253,7 +253,10 @@ object RootBridge {
         if (!Shell.hasAnyShell()) return execSmart(cmd, timeoutMs)
         val b64 = Base64.encodeToString(cmd.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         val relay = "D=" + DIR + "; " +
-            "while ! mkdir \$D/request.lock 2>/dev/null; do sleep 0.1; done; " +
+            // 锁目录在 App 被杀/内核 panic 时会残留，导致后续 relay 永远等锁（实测卡死）。
+            // 等待 5 秒仍拿不到就强制清掉过期锁。
+            "n=0; while ! mkdir \$D/request.lock 2>/dev/null; do " +
+            "n=\$((n+1)); [ \$n -gt 50 ] && { rm -rf \$D/request.lock; n=0; }; sleep 0.1; done; " +
             "trap 'rm -rf \$D/request.lock' EXIT; " +
             "rm -f \$D/out; " +
             "echo " + b64 + " | base64 -d > \$D/cmd.app; mv -f \$D/cmd.app \$D/cmd; " +
