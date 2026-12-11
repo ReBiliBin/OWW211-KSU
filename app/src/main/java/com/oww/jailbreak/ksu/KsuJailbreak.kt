@@ -103,25 +103,19 @@ object KsuJailbreak {
             return Result(false, "uid0 通道没有响应，已停止（未写入内核模块）。请重启手表后重试。")
         }
 
-        // ---- 10. 立刻 insmod（拿到 ready 后的第一件事）----
-        // 每多一次 relay（1~2 秒）都在扩大"钩子已落地但 KSU 还没接管"的危险窗口，
-        // 所以先只确保 ko 就位，然后一条命令直接 insmod；ksud/busybox 等 KSU 起来再放。
-        step(10, "加载 kernelsu.ko")
+        // ---- 10. 部署 + insmod（与电脑端顺序一致：先放 ksud/busybox，再 insmod）----
+        // 电脑端 load_kernelsu.sh 是 [4/6] 部署用户态 → [5/6] insmod；
+        // 我们之前改成"先 insmod 后部署"，实测 insmod 返回 0 后设备仍会重启。
+        // 文件已在喷写前预置好，这里一条 relay 内完成 cp/chmod + insmod。
+        step(10, "部署并加载 KernelSU")
         val loaded = status?.moduleLoaded == true ||
-            ((prestaged || stageModule(ctx)) && insmodNow())
+            ((prestaged || stageModule(ctx)) && deployAndLoad())
         if (!loaded) {
             return Result(
                 false,
                 "insmod kernelsu.ko 失败（详见日志里的 insmod 输出）。" +
                     "内核模块未加载，系统未被改动，可重启后重试。",
             )
-        }
-
-        // ---- 10.5 部署用户态（KSU 已接管，慢一点没关系）----
-        step(10, "部署 ksud / busybox")
-        if (!deployUserspace(ctx, skipStage = prestaged)) {
-            // 模块已经在跑，用户态失败不推翻越狱结果，只是 ksud 功能缺失。
-            Log.w(TAG, "deployUserspace failed")
         }
 
         // ---- 11. 追加：校验 KSU ----
@@ -198,28 +192,27 @@ object KsuJailbreak {
         return size != null && size == EXPECTED_SIZE[asset]
     }
 
-    /** ready 之后的第一条 root 命令：直接 insmod，不做任何多余动作。 */
-    private suspend fun insmodNow(): Boolean {
+    /** 与电脑端一致：同一个 root shell 里先部署 ksud/busybox，再 insmod。 */
+    private suspend fun deployAndLoad(): Boolean {
         val cmd = buildString {
-            append("insmod ")
+            append("mkdir -p ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR)
+            append(' ').append(KsuAssets.KSU_DIR).append("/log /data/adb/modules; ")
+            append("cp -f ").append(KsuAssets.KSUD_STAGE).append(' ').append(KsuAssets.KSUD_TARGET).append("; ")
+            append("cp -f ").append(KsuAssets.BUSYBOX_STAGE).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
+            append("chown 0:0 ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
+            append("chmod 0755 ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
+            append("chmod 0755 ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR).append("; ")
+            append("ln -sf ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.KSU_BIN_DIR).append("/ksud; ")
+            append("echo __DEPLOY_OK__; ")
+            append("grep -q '^kernelsu ' /proc/modules || insmod ")
                 .append(KsuAssets.MODULE_STAGE).append(' ').append(KsuAssets.INSMOD_PARAMS).append("; ")
-            append("echo __INSMOD_RC__\$?; ")
-            append("echo __MOD__\$(grep -c '^kernelsu ' /proc/modules)")
+            append("echo __MOD__\\$(grep -c '^kernelsu ' /proc/modules)")
         }
         val r = runRoot(cmd, 120_000)
-        com.oww.jailbreak.JbLog.line("[insmod] " + r.out.replace('\n', '|') + (r.err?.let { " err=$it" } ?: ""))
-        if (r.out.contains("__MOD__1")) return true
-
-        // 退路：ksud 自带 kallsyms 解析的 insmod（与 debug.rs 的 load_module 同源）。
-        val fallback = runRoot(
-            "insmod " + KsuAssets.MODULE_STAGE + " " + KsuAssets.INSMOD_PARAMS +
-                " 2>&1; echo __MOD__\$(grep -c '^kernelsu ' /proc/modules)",
-            120_000,
+        com.oww.jailbreak.JbLog.line(
+            "[deploy+insmod] " + r.out.replace('\n', '|') + (r.err?.let { " err=$it" } ?: ""),
         )
-        com.oww.jailbreak.JbLog.line("[insmod-retry] " + fallback.out.replace('\n', '|'))
-        if (fallback.out.contains("__MOD__1")) return true
-        Log.w(TAG, "insmod failed: ${r.out.take(400)} / ${fallback.out.take(400)}")
-        return false
+        return r.out.contains("__MOD__1")
     }
 
     /** KSU 已经接管后再慢慢部署 ksud / busybox。 */
