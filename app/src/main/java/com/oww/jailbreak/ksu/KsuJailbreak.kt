@@ -67,28 +67,18 @@ object KsuJailbreak {
         val channelNeeded = status?.moduleLoaded != true && !channelAlive
 
         // ---- 2..9. 引导：直接复用 SMOW 原版提权流程（一行未改） ----
+        var preStaged = false
         if (channelNeeded) {
             step(2, "使用 SMOW 原版提权流程")
             // 提前把 ko 放到 /data/local/tmp（uid2000 就能写），
-            // 这样提权脚本一结束就能在同一个 shell 里立刻 insmod，
-            // 不用再新起 Shizuku 进程——那会挤占 Permissive 后最紧张的内存窗口。
-            val preStaged = stageModuleForShell(ctx)
+            // 这样脚本结束后只需要一条 relay 就能 insmod，省掉 stat/重复写入的时间。
+            preStaged = stageModuleForShell(ctx)
             com.oww.jailbreak.JbLog.line(
                 "[预置] kernelsu.ko " + if (preStaged) "已写入 " + KsuAssets.MODULE_STAGE else "写入失败，稍后重试",
             )
-            val postScript = if (preStaged) {
-                "insmod " + KsuAssets.MODULE_STAGE + " " + KsuAssets.INSMOD_PARAMS +
-                    "; echo __INSMOD_RC__\$?; echo __MOD__\$(grep -c '^kernelsu ' /proc/modules)"
-            } else {
-                null
+            val channel = Escalation.run(ctx) { p ->
+                progress(Progress(p.step.coerceIn(1, 9), TOTAL, "提权：" + p.text))
             }
-            val channel = Escalation.run(
-                ctx,
-                progress = { p ->
-                    progress(Progress(p.step.coerceIn(1, 9), TOTAL, "提权：" + p.text))
-                },
-                postScript = postScript,
-            )
             if (!channel.ok) return Result(false, channel.message)
         } else {
             step(2, if (status?.moduleLoaded == true) "KernelSU 已在内核中，跳过提权" else "复用现有 uid0 通道")
@@ -105,8 +95,7 @@ object KsuJailbreak {
         // 所以先只确保 ko 就位，然后一条命令直接 insmod；ksud/busybox 等 KSU 起来再放。
         step(10, "加载 kernelsu.ko")
         val loaded = status?.moduleLoaded == true ||
-            moduleLoaded() ||
-            (stageModule(ctx) && insmodNow())
+            (if (preStaged) insmodNowFast() else (stageModule(ctx) && insmodNow()))
         if (!loaded) {
             return Result(
                 false,
@@ -189,6 +178,18 @@ object KsuJailbreak {
     }.getOrDefault(false)
 
     /** ready 之后的第一条 root 命令：直接 insmod，不做任何多余动作。 */
+    private suspend fun insmodNowFast(): Boolean {
+        val r = runRoot(
+            "insmod " + KsuAssets.MODULE_STAGE + " " + KsuAssets.INSMOD_PARAMS +
+                "; echo __INSMOD_RC__\$?; echo __MOD__\$(grep -c '^kernelsu ' /proc/modules)",
+            90_000,
+        )
+        com.oww.jailbreak.JbLog.line(
+            "[insmod] " + r.out.replace('\n', '|') + (r.err?.let { " err=$it" } ?: ""),
+        )
+        return r.out.contains("__MOD__1")
+    }
+
     private suspend fun insmodNow(): Boolean {
         val cmd = buildString {
             append("insmod ")
