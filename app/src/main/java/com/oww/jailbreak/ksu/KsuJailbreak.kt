@@ -78,6 +78,14 @@ object KsuJailbreak {
             )
         }
 
+        // 大文件同样要在喷写前写好：insmod 之后再用 Shizuku 写 3MB ksud + 1.2MB busybox，
+        // 会把 Permissive 后的内存窗口直接压崩（实测 insmod rc=0 后立刻重启）。
+        step(2, "预置 KSU 用户态")
+        val prestaged = prestageForShell(ctx, KsuAssets.MODULE, KsuAssets.MODULE_STAGE) and
+            prestageForShell(ctx, KsuAssets.KSUD, KsuAssets.KSUD_STAGE) and
+            prestageForShell(ctx, KsuAssets.BUSYBOX, KsuAssets.BUSYBOX_STAGE)
+        com.oww.jailbreak.JbLog.line("[prestage] ko/ksud/busybox " + if (prestaged) "已就位（喷写前）" else "未全部就位")
+
         // ---- 2..9. 引导：直接复用 SMOW 原版提权流程（一行未改） ----
         if (channelNeeded) {
             step(2, "使用 SMOW 原版提权流程")
@@ -100,7 +108,7 @@ object KsuJailbreak {
         // 所以先只确保 ko 就位，然后一条命令直接 insmod；ksud/busybox 等 KSU 起来再放。
         step(10, "加载 kernelsu.ko")
         val loaded = status?.moduleLoaded == true ||
-            (stageModule(ctx) && insmodNow())
+            ((prestaged || stageModule(ctx)) && insmodNow())
         if (!loaded) {
             return Result(
                 false,
@@ -111,7 +119,7 @@ object KsuJailbreak {
 
         // ---- 10.5 部署用户态（KSU 已接管，慢一点没关系）----
         step(10, "部署 ksud / busybox")
-        if (!deployUserspace(ctx)) {
+        if (!deployUserspace(ctx, skipStage = prestaged)) {
             // 模块已经在跑，用户态失败不推翻越狱结果，只是 ksud 功能缺失。
             Log.w(TAG, "deployUserspace failed")
         }
@@ -172,6 +180,24 @@ object KsuJailbreak {
     private suspend fun stageModule(ctx: Context): Boolean =
         stageAsset(ctx, KsuAssets.MODULE, KsuAssets.MODULE_STAGE, "644")
 
+    /**
+     * 喷写前用 uid2000 shell 把资产写到 /data/local/tmp 并核对大小。
+     * 不依赖 root 通道（此时还没有），只靠 Shizuku 的 writeStream + stat。
+     */
+    private suspend fun prestageForShell(ctx: Context, asset: String, path: String): Boolean {
+        val written = runCatching {
+            Shell.writeStream(
+                path,
+                KsuAssets.open(ctx, asset),
+                "644",
+                deadlineMillis = 300_000,
+            ).ok
+        }.getOrDefault(false)
+        if (!written) return false
+        val size = Shell.exec("stat -c %s '$path' 2>/dev/null", 15_000).out.trim().toLongOrNull()
+        return size != null && size == EXPECTED_SIZE[asset]
+    }
+
     /** ready 之后的第一条 root 命令：直接 insmod，不做任何多余动作。 */
     private suspend fun insmodNow(): Boolean {
         val cmd = buildString {
@@ -197,9 +223,11 @@ object KsuJailbreak {
     }
 
     /** KSU 已经接管后再慢慢部署 ksud / busybox。 */
-    private suspend fun deployUserspace(ctx: Context): Boolean {
-        val staged = stageAsset(ctx, KsuAssets.KSUD, KsuAssets.KSUD_STAGE, "755") &&
-            stageAsset(ctx, KsuAssets.BUSYBOX, KsuAssets.BUSYBOX_STAGE, "755")
+    private suspend fun deployUserspace(ctx: Context, skipStage: Boolean = false): Boolean {
+        val staged = skipStage || (
+            stageAsset(ctx, KsuAssets.KSUD, KsuAssets.KSUD_STAGE, "755") &&
+                stageAsset(ctx, KsuAssets.BUSYBOX, KsuAssets.BUSYBOX_STAGE, "755")
+            )
         if (!staged) return false
         val cmd = buildString {
             append("mkdir -p ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR)
