@@ -37,7 +37,15 @@ object Escalation {
 
     private val daemonDeployment = DaemonDeployment()
 
-    suspend fun run(ctx: Context, progress: (Progress) -> Unit): Result {
+    /**
+     * @param postScript 追加在提权脚本**同一个 shell** 里执行的命令（例如 insmod）。
+     *   脚本一结束、钩子还在页缓存里时立刻执行，避免再新起 Shizuku 进程挤占内存。
+     */
+    suspend fun run(
+        ctx: Context,
+        progress: (Progress) -> Unit,
+        postScript: String? = null,
+    ): Result {
         suspend fun step(n: Int, text: String) {
             android.util.Log.d("Escalation", "step $n/$TOTAL $text")
             com.oww.jailbreak.JbLog.line("")
@@ -235,8 +243,16 @@ object Escalation {
         // 不再由 App 侧分步注入，避免 h1 钩子落地后 App 还没发触发的时间差。
         step(5, "单进程喷写 / 触发")
         // 流式执行：脚本每一行 say 都实时刷到界面，崩了也能看到崩在哪一步。
+        val scriptCmd = buildString {
+            append("cd $TMP && chmod 755 _sumy_escalate.sh 2>/dev/null; chmod 755 su 2>/dev/null; ")
+            append("sh _sumy_escalate.sh")
+            if (!postScript.isNullOrBlank()) {
+                append("; echo __SCRIPT_RC__\$?; ")
+                append(postScript)
+            }
+        }
         val script = Shell.execStreaming(
-            "cd $TMP && chmod 755 _sumy_escalate.sh 2>/dev/null; chmod 755 su 2>/dev/null; sh _sumy_escalate.sh",
+            scriptCmd,
             240_000,
         ) { line -> com.oww.jailbreak.JbLog.line("   " + line) }
         if (!script.ok) {

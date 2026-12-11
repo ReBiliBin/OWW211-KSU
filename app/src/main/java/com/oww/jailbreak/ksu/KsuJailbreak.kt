@@ -69,9 +69,26 @@ object KsuJailbreak {
         // ---- 2..9. 引导：直接复用 SMOW 原版提权流程（一行未改） ----
         if (channelNeeded) {
             step(2, "使用 SMOW 原版提权流程")
-            val channel = Escalation.run(ctx) { p ->
-                progress(Progress(p.step.coerceIn(1, 9), TOTAL, "提权：" + p.text))
+            // 提前把 ko 放到 /data/local/tmp（uid2000 就能写），
+            // 这样提权脚本一结束就能在同一个 shell 里立刻 insmod，
+            // 不用再新起 Shizuku 进程——那会挤占 Permissive 后最紧张的内存窗口。
+            val preStaged = stageModuleForShell(ctx)
+            com.oww.jailbreak.JbLog.line(
+                "[预置] kernelsu.ko " + if (preStaged) "已写入 " + KsuAssets.MODULE_STAGE else "写入失败，稍后重试",
+            )
+            val postScript = if (preStaged) {
+                "insmod " + KsuAssets.MODULE_STAGE + " " + KsuAssets.INSMOD_PARAMS +
+                    "; echo __INSMOD_RC__\$?; echo __MOD__\$(grep -c '^kernelsu ' /proc/modules)"
+            } else {
+                null
             }
+            val channel = Escalation.run(
+                ctx,
+                progress = { p ->
+                    progress(Progress(p.step.coerceIn(1, 9), TOTAL, "提权：" + p.text))
+                },
+                postScript = postScript,
+            )
             if (!channel.ok) return Result(false, channel.message)
         } else {
             step(2, if (status?.moduleLoaded == true) "KernelSU 已在内核中，跳过提权" else "复用现有 uid0 通道")
@@ -88,6 +105,7 @@ object KsuJailbreak {
         // 所以先只确保 ko 就位，然后一条命令直接 insmod；ksud/busybox 等 KSU 起来再放。
         step(10, "加载 kernelsu.ko")
         val loaded = status?.moduleLoaded == true ||
+            moduleLoaded() ||
             (stageModule(ctx) && insmodNow())
         if (!loaded) {
             return Result(
@@ -159,6 +177,16 @@ object KsuJailbreak {
     /** 只把 ko 落到 /data/local/tmp（够大就直接跳过，省一次写入）。 */
     private suspend fun stageModule(ctx: Context): Boolean =
         stageAsset(ctx, KsuAssets.MODULE, KsuAssets.MODULE_STAGE, "644")
+
+    /** 提权前用 uid2000 shell 直接把 ko 写进 /data/local/tmp（不需要 root 通道）。 */
+    private suspend fun stageModuleForShell(ctx: Context): Boolean = runCatching {
+        Shell.writeStream(
+            KsuAssets.MODULE_STAGE,
+            KsuAssets.open(ctx, KsuAssets.MODULE),
+            "644",
+            deadlineMillis = 120_000,
+        ).ok
+    }.getOrDefault(false)
 
     /** ready 之后的第一条 root 命令：直接 insmod，不做任何多余动作。 */
     private suspend fun insmodNow(): Boolean {
