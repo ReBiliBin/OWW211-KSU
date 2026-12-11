@@ -89,7 +89,8 @@ adb install -r -g OWW-Jailbreak-0.2.0-32763.apk
 
 - [KernelSU](https://github.com/tiann/KernelSU) / [sKernelSU](https://github.com/doubledashdot/sKernelSU)
 - [Shizuku](https://github.com/RikkaApps/Shizuku-API)
-- [OPPOwatch3-pro-dfroot](https://github.com/)（DirtyFrag 提权链）
+- [OPPOwatch3-pro-dfroot](https://github.com/lokkl-LZY/OPPOwatch3-pro-dfroot)（DirtyFrag 提权链）
+- [SuMyOWW212-NEXT](https://github.com/Furruka/SuMyOWW212-NEXT) （灵感来源）
 - BusyBox、LSPosed HiddenApiBypass、AOSP
 
 ## 作者与许可
