@@ -80,9 +80,11 @@ jobs:
           ls -lh app/src/main/assets/ksu
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.7.1'
 
       - name: 构建 auto 版
-        run: ./gradlew --no-daemon --console=plain assembleDebug -PautoBuild=true
+        run: gradle --no-daemon --console=plain assembleDebug -PautoBuild=true
 
       - name: 命名产物
         id: out

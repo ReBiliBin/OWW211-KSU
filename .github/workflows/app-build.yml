@@ -45,10 +45,19 @@ jobs:
       - name: 确保脚本可执行
         run: chmod +x gradlew ksu-build/*.sh
 
+      - name: 环境信息
+        run: |
+          java -version 2>&1
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools" 2>/dev/null || true
+          gradle --version 2>&1 | head -5
+
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.7.1'
 
       - name: 构建 debug APK
-        run: ./gradlew --no-daemon --console=plain assembleDebug
+        run: gradle --no-daemon --console=plain assembleDebug
 
       - name: 读取版本号
         id: v
