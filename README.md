@@ -141,6 +141,20 @@ KSU_SRC="$PWD/upstream" WORK=/tmp/ksu-build ./ksu-build/build_ko.sh
 
 正式发布前请配置固定签名（生成一次，务必离线备份；丢了就无法给老用户发更新）：
 
+一条命令生成并打印需要的 secrets（PowerShell / cmd 均可）：
+
+```powershell
+# PowerShell 7
+.\ksu-build\gen-keystore.ps1 -Password "你的密码"
+
+# cmd.exe 或 Windows PowerShell 5.1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\ksu-build\gen-keystore.ps1 -Password "你的密码"
+```
+
+它会生成 `oww-release.jks` 并输出 4 个 secret 的值；装了 `gh` 并已登录的话加 `-SetSecrets` 可自动写入仓库。
+
+手动生成等价于：
+
 ```bash
 keytool -genkeypair -keystore oww-release.jks -alias oww \
   -keyalg RSA -keysize 2048 -validity 10000 \
