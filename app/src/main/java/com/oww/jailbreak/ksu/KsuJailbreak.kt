@@ -119,6 +119,18 @@ private const val DF_PKG = "com.furruka.ghost"
         )
         com.oww.jailbreak.JbLog.line("[crash] " + crash.out.takeLast(3_000).replace("\n", "\n   "))
 
+        // ---- 9.8 释放页缓存 ----
+        // 设备 860MB，pstore 显示上一次崩溃是 "System is deadlocked on memory"。
+        // 此时 r.sh 已经是 root，钩子的作用已经完成；把脏页回写后丢掉页缓存
+        // （含 m.img / 载荷页）能腾出几十 MB，明显降低 insmod 前后的 OOM 概率。
+        step(9, "释放页缓存")
+        val drop = runRoot(
+            "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; " +
+                "echo __FREE__\$(grep MemAvailable /proc/meminfo)",
+            30_000,
+        )
+        com.oww.jailbreak.JbLog.line("[drop] " + drop.out.replace('\n', '|'))
+
         // ---- 10. 部署 + insmod（与电脑端顺序一致：先放 ksud/busybox，再 insmod）----
         // 电脑端 load_kernelsu.sh 是 [4/6] 部署用户态 → [5/6] insmod；
         // 我们之前改成"先 insmod 后部署"，实测 insmod 返回 0 后设备仍会重启。
@@ -131,6 +143,15 @@ private const val DF_PKG = "com.furruka.ghost"
                 false,
                 "insmod kernelsu.ko 失败（详见日志里的 insmod 输出）。" +
                     "内核模块未加载，系统未被改动，可重启后重试。",
+            )
+        }
+
+        // 部署完成后清掉 /data/local/tmp 里的暂存文件，释放页缓存
+        runCatching {
+            runRoot(
+                "rm -f " + KsuAssets.MODULE_STAGE + " " + KsuAssets.KSUD_STAGE + " " +
+                    KsuAssets.BUSYBOX_STAGE + "; sync",
+                20_000,
             )
         }
 
@@ -344,7 +365,12 @@ private const val DF_PKG = "com.furruka.ghost"
         val install = runCatching {
             Shell.exec("pm install -r -g " + KsuAssets.MANAGER_STAGE, 240_000)
         }.getOrNull()
-        return install?.out?.contains("Success") == true
+        val ok = install?.out?.contains("Success") == true
+        if (ok) {
+            // 安装完立刻删掉 13MB 的暂存文件，少占一份页缓存
+            Shell.exec("rm -f " + KsuAssets.MANAGER_STAGE + "; sync", 20_000)
+        }
+        return ok
     }
 
     private suspend fun ensureManager(ctx: Context, progress: (String) -> Unit): Boolean {
