@@ -148,6 +148,22 @@ jobs:
           bash ksu-build/update_upstream.sh "$APK" dist/kernelsu.ko "$AAPT2"
           ls -lh app/src/main/assets/ksu
 
+      - name: 回写仓库（保证 clone 后自己构建也是最新 KSU）
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/assets/ksu \
+                  app/src/main/java/com/oww/jailbreak/ksu/KsuAssets.kt \
+                  app/src/main/java/com/oww/jailbreak/ksu/KsuJailbreak.kt
+          if git diff --cached --quiet; then
+            echo "资产无变化，跳过提交"
+          else
+            git commit -m "chore(ksu): sync KernelSU ${{ steps.ver.outputs.version }} assets [skip ci]"
+            git push
+          fi
+
       - uses: gradle/actions/setup-gradle@v4
         if: steps.check.outputs.exists == 'false'
         with:

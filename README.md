@@ -112,6 +112,13 @@ KSU_SRC="$PWD/upstream" WORK=/tmp/ksu-build ./ksu-build/build_ko.sh
 | auto | `auto-v0.2.0-32763` | `[AUTO] OWW 越狱 v0.2.0-32763` | 每日自动跟进上游，prerelease；关于页标注「自动构建版」 |
 | formal | `v0.2.0-32763` | `OWW 越狱 v0.2.0-32763` | 手动触发 `channel=formal`，验证过再发 |
 
+流水线在构建前会把新组件**提交回仓库**（`app/src/main/assets/ksu/` 与
+`KsuAssets.MANAGER_VERSION_CODE`），所以 `git clone` 后直接 `./gradlew assembleDebug`
+拿到的就是对应版本的最新 KernelSU，不需要自己再同步。
+
+`app-build.yml`（每次 push/PR 跑的那个）只做构建检查，**不发布任何东西**，产物只在该
+次 Actions 运行的 artifact 里。
+
 ### CI 流水线
 
 | Workflow | 触发 | 作用 |
