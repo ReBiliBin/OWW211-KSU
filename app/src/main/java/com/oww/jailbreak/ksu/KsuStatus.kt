@@ -42,7 +42,14 @@ data class KsuStatus(
      * 而从 uid0 里再调 `su` 会被 KSU 拒绝（allow_shell 只放行 uid2000），
      * 这不代表越狱失败。`suUid == "0"` 是更强的佐证，能拿到就显示。
      */
-    val jailbroken: Boolean get() = moduleLoaded && ksudDeployed
+    /**
+     * 内核模块在位就算越狱成功。
+     *
+     * 不能用 `[ -x /data/adb/ksud ]` 作为必要条件：/data/adb 是 0700 root，
+     * uid2000 shell 一律看不到，会永远得到 0（实测：模块已加载、su 正常，
+     * 但这里仍是 0，导致首页显示"未越狱"）。ksudDeployed 只作为附加信息。
+     */
+    val jailbroken: Boolean get() = moduleLoaded
     val suReady: Boolean get() = suUid == "0"
 }
 

@@ -141,6 +141,11 @@ object KsuJailbreak {
 
         runCatching { RootBridge.closeQuietly() }
         step(13, "完成")
+        // 越狱成功后自动拉起 Manager（用户要求）；等一秒让内存回落再开。
+        if (managerOk) {
+            kotlinx.coroutines.delay(1_000)
+            launchManager(ctx)
+        }
         return Result(
             true,
             buildString {
@@ -349,18 +354,18 @@ object KsuJailbreak {
         -1L
     }
 
-    private suspend fun launchManager() {
+    /** 越狱成功后自动打开 Manager：优先用 PackageManager 的启动 Intent（活动名可能随版本变）。 */
+    private suspend fun launchManager(ctx: Context) {
+        val launched = runCatching {
+            val intent = ctx.packageManager.getLaunchIntentForPackage(KsuAssets.MANAGER_PACKAGE)
+                ?: return@runCatching false
+            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (launched) return
         runCatching {
-            Shell.exec(
-                "am start -n " + KsuAssets.MANAGER_PACKAGE + "/me.weishu.kernelsu.ui.MainActivity",
-                20_000,
-            )
-        }
-        runCatching {
-            Shell.exec(
-                "monkey -p " + KsuAssets.MANAGER_PACKAGE + " -c android.intent.category.LAUNCHER 1",
-                20_000,
-            )
+            Shell.exec("monkey -p " + KsuAssets.MANAGER_PACKAGE + " -c android.intent.category.LAUNCHER 1", 20_000)
         }
     }
 
