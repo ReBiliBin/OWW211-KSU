@@ -155,21 +155,18 @@ private const val DF_PKG = "com.furruka.ghost"
             )
         }
 
-        // ---- 11.5 停用 DF 载荷 ----
-        // DF app 的 P2Service 会复活并反复重写 t065 blk0，把 h1 钩子写坏，
-        // 实测越狱成功 1~2 分钟后整机重启。用 root 停用它（不做 pm clear，
-        // 清数据会触发包扫描，在低内存下更危险）。
-        // 早先这一步曾触发 __wake_up_common panic，但当时用的是偏移错误的 ko；
-        // 现在 ko 已打结构体补丁，重新启用验证。
-        step(11, "停用 DF 载荷")
+        // ---- 11.5 冻结 DF 载荷 ----
+        // 不能 am force-stop / pm disable：强杀还持有 GPU fence 的进程会让 kgsl
+        // 下次 ioctl 拿到 NULL 的 struct file（pstore: fput_many+0x14, addr 0x20）。
+        // 这里改用 SIGSTOP 冻结，进程不退出、fence 不销毁，P2Service 也无法重喷。
+        step(11, "冻结 DF 载荷")
         val dfOff = runRoot(
-            "sleep 2; am force-stop $DF_PKG 2>/dev/null; " +
-                "pm disable-user $DF_PKG >/dev/null 2>&1; " +
-                "echo __DF__\$(pm list packages -d 2>/dev/null | grep -c $DF_PKG)",
-            60_000,
+            "sleep 1; for p in \$(ps -A -o PID,CMD 2>/dev/null | grep -F $DF_PKG | awk '{print \$1}'); " +
+                "do kill -STOP \$p 2>/dev/null; done; " +
+                "echo __DF__\$(ps -A -o PID,CMD 2>/dev/null | grep -cF $DF_PKG)",
+            30_000,
         )
         com.oww.jailbreak.JbLog.line("[df] " + dfOff.out.replace('\n', '|'))
-
         // ---- 12. 追加：Manager ----
         step(12, "检查 KernelSU Manager")
         val managerOk = ensureManager(ctx) { text ->
