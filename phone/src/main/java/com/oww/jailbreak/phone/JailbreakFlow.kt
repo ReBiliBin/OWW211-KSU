@@ -48,7 +48,6 @@ class JailbreakFlow(
 
         log("=== 4/6 加载 KernelSU 内核模块 ===")
         val token = "p" + System.currentTimeMillis().toString(36)
-        adb.shell("sh /data/local/tmp/ksu_load.sh $token >/dev/null 2>&1")
         // 通过 root 通道执行（root 身份才能 insmod）
         adb.shell("rm -f /data/local/tmp/.dfr/out; echo 'sh /data/local/tmp/ksu_load.sh $token' > /data/local/tmp/.dfr/cmd")
         val loaded = waitLoaded(token)
