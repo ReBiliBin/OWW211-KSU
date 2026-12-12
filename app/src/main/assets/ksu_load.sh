@@ -9,6 +9,7 @@ chmod 666 "$LOG" 2>/dev/null
 say() { echo "$*" >> "$LOG"; }
 
 say "=== ksu_load start up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null) ==="
+say "TOKEN=$1"
 
 # ---- 4/6 部署用户态（与电脑端一致）----
 mkdir -p /data/adb/ksu/bin /data/adb/ksu/log /data/adb/modules
@@ -32,6 +33,14 @@ else
     say "__FAILED__"
   fi
 fi
+
+# ---- insmod 成功后立刻冻结 DF 载荷 ----
+# DF 的 P2Service 会复活重喷 t065 blk0，把 h1 钩子写坏；用 SIGSTOP 冻结它，
+# 进程不退出（GPU fence / binder 节点不被销毁），也不会再重喷。
+for _p in $(ps -A -o PID,CMD 2>/dev/null | grep -F com.furruka.ghost | awk '{print $1}'); do
+  kill -STOP "$_p" 2>/dev/null
+done
+say "df_frozen=$(ps -A -o PID,CMD 2>/dev/null | grep -cF com.furruka.ghost)"
 
 # ---- ksud 生命周期（电脑端同样执行，失败忽略）----
 /data/adb/ksud post-fs-data >/dev/null 2>&1

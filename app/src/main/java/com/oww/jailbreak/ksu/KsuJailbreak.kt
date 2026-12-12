@@ -164,18 +164,6 @@ private const val DF_PKG = "com.furruka.ghost"
             )
         }
 
-        // ---- 11.5 冻结 DF 载荷 ----
-        // 不能 am force-stop / pm disable：强杀还持有 GPU fence 的进程会让 kgsl
-        // 下次 ioctl 拿到 NULL 的 struct file（pstore: fput_many+0x14, addr 0x20）。
-        // 这里改用 SIGSTOP 冻结，进程不退出、fence 不销毁，P2Service 也无法重喷。
-        step(11, "冻结 DF 载荷")
-        val dfOff = runRoot(
-            "sleep 1; for p in \$(ps -A -o PID,CMD 2>/dev/null | grep -F $DF_PKG | awk '{print \$1}'); " +
-                "do kill -STOP \$p 2>/dev/null; done; " +
-                "echo __DF__\$(ps -A -o PID,CMD 2>/dev/null | grep -cF $DF_PKG)",
-            30_000,
-        )
-        com.oww.jailbreak.JbLog.line("[df] " + dfOff.out.replace('\n', '|'))
         // ---- 12. 追加：Manager ----
         step(12, "检查 KernelSU Manager")
         val managerOk = ensureManager(ctx) { text ->
@@ -264,14 +252,17 @@ private const val DF_PKG = "com.furruka.ghost"
      * (r.sh) 执行，App 只轮询它的日志文件。
      */
     private suspend fun deployAndLoad(): String {
-        val submitted = submitDfr("sh /data/local/tmp/ksu_load.sh")
-        com.oww.jailbreak.JbLog.line("[deploy] 已提交=$submitted（设备端 ksu_load.sh）")
+        val token = "tok" + System.currentTimeMillis().toString(36)
+        // 清掉上一次的日志，避免把旧的 __DONE__ 当成本次结果
+        runCatching { File("/data/local/tmp/ksu_load.log").delete() }
+        val submitted = submitDfr("sh /data/local/tmp/ksu_load.sh " + token)
+        com.oww.jailbreak.JbLog.line("[deploy] 已提交=$submitted（设备端 ksu_load.sh $token）")
         if (!submitted) return ""
         val logFile = File("/data/local/tmp/ksu_load.log")
         val deadline = System.currentTimeMillis() + 120_000
         while (System.currentTimeMillis() < deadline) {
             val text = runCatching { logFile.readText() }.getOrDefault("")
-            if (text.contains("__DONE__")) {
+            if (text.contains("TOKEN=" + token) && text.contains("__DONE__")) {
                 val loaded = text.contains("__LOADED__")
                 com.oww.jailbreak.JbLog.line(
                     "[deploy] 脚本结束 loaded=" + loaded + " " +
