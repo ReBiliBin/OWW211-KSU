@@ -506,9 +506,9 @@ txt = vp_h2.read_text()
 if 'OWW211_DIAG_NO_RO_PATCH' not in txt:
     head = '#ifndef __KSU_H_VMAP_PATCH\n#define __KSU_H_VMAP_PATCH\n'
     if head in txt:
-        txt = txt.replace(head, head + '\n#define OWW211_DIAG_NO_RO_PATCH 1\n', 1)
+        # 诊断开关默认关闭；需要时把下面两行改成写入 define\n        txt = txt
     else:
-        txt = '#define OWW211_DIAG_NO_RO_PATCH 1\n' + txt
+        pass
     old_null = '''	if (!slot_ptr || !new_ptr)
 		return -EINVAL;
 '''
