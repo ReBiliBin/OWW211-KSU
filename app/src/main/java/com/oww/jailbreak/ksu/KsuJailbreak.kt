@@ -37,7 +37,6 @@ private const val DF_PKG = "com.furruka.ghost"
         KsuAssets.MODULE to 236556L,
         KsuAssets.KSUD to 3_970_912L,
         KsuAssets.BUSYBOX to 1_282_796L,
-        KsuAssets.MANAGER to 13_387_080L,
     )
 
     /**
@@ -68,16 +67,16 @@ private const val DF_PKG = "com.furruka.ghost"
         val channelAlive = RootBridge.channelReady() || KsuChannel.alive(6_000)
         val channelNeeded = status?.moduleLoaded != true && !channelAlive
 
-        // ---- 关键：Manager 必须在喷写之前装好 ----
-        // 以前 Manager 都是提前装好的，窗口里不需要任何安装动作；
-        // 一旦等到 insmod 之后再用 pm install 装 13MB，正好压在 Permissive 后的
-        // 内存窗口里，实测直接重启。这里先装，失败也不影响后续（后面还会再检查一次）。
+        // ---- Manager 不再打包进 APK ----
+        // 13MB 的 manager.apk 打进包里，光是加载/写入就要吃掉一大块内存，
+        // 而设备只有 860MB。改为要求用户提前装好 KernelSU Manager。
         if (!managerReady(ctx)) {
-            step(2, "预装 KernelSU Manager")
-            val pre = ensureManagerEarly(ctx)
             com.oww.jailbreak.JbLog.line(
-                "[manager] 预装" + if (pre) "成功" else "失败（稍后再试）",
+                "[manager] 未检测到 KernelSU Manager（" + KsuAssets.MANAGER_PACKAGE + "）\n" +
+                    "请先安装 Manager 再越狱；越狱本身可以继续，但装完才方便授权。",
             )
+        } else {
+            com.oww.jailbreak.JbLog.line("[manager] 已安装，跳过安装步骤")
         }
 
         // 大文件同样要在喷写前写好：insmod 之后再用 Shizuku 写 3MB ksud + 1.2MB busybox，
@@ -423,41 +422,21 @@ private const val DF_PKG = "com.furruka.ghost"
      * 喷写之前安装 Manager：此时内存充裕。
      * 只用 uid2000 shell（不需要 root 通道），写 13MB 后直接 pm install。
      */
-    private suspend fun ensureManagerEarly(ctx: Context): Boolean {
-        if (managerReady(ctx)) return true
-        val written = runCatching {
-            Shell.writeStream(
-                KsuAssets.MANAGER_STAGE,
-                KsuAssets.open(ctx, KsuAssets.MANAGER),
-                "644",
-                deadlineMillis = 300_000,
-            ).ok
-        }.getOrDefault(false)
-        if (!written) return false
-        val size = Shell.exec("stat -c %s " + KsuAssets.MANAGER_STAGE, 15_000).out.trim().toLongOrNull()
-        if (size != EXPECTED_SIZE[KsuAssets.MANAGER]) return false
-        val install = runCatching {
-            Shell.exec("pm install -r -g " + KsuAssets.MANAGER_STAGE, 240_000)
-        }.getOrNull()
-        return install?.out?.contains("Success") == true
-    }
+    private fun ensureManagerEarly(ctx: Context): Boolean = managerReady(ctx)
 
-    private suspend fun ensureManager(ctx: Context, progress: (String) -> Unit): Boolean {
-        val installedCode = installedManagerVersionCode(ctx)
-        if (installedCode >= KsuAssets.MANAGER_VERSION_CODE) return true
-
-        progress(if (installedCode > 0) "更新 KernelSU Manager" else "安装 KernelSU Manager（首次）")
-        if (!stageAsset(ctx, KsuAssets.MANAGER, KsuAssets.MANAGER_STAGE, "644", 300_000)) return false
-
-        val install = runCatching {
-            Shell.exec("pm install -r -g " + KsuAssets.MANAGER_STAGE, 240_000)
-        }.getOrNull()
-        if (install?.out?.contains("Success") == true) return true
-
-        val rootInstall = runCatching {
-            runRoot("pm install -r -g " + KsuAssets.MANAGER_STAGE + " 2>&1", 240_000)
-        }.getOrNull()
-        return rootInstall?.out?.contains("Success") == true
+    /**
+     * Manager 不再随 APK 分发：这里只检查是否已安装。
+     *
+     * 装与不装都不影响内核模块加载；没有 Manager 只是没法给 App 授权。
+     */
+    private fun ensureManager(ctx: Context, progress: (String) -> Unit): Boolean {
+        val code = installedManagerVersionCode(ctx)
+        return if (code >= KsuAssets.MANAGER_VERSION_CODE) {
+            true
+        } else {
+            progress("未安装 KernelSU Manager（请先手动安装）")
+            false
+        }
     }
 
     private fun installedManagerVersionCode(ctx: Context): Long = try {

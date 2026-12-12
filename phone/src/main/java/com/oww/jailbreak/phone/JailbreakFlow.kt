@@ -57,9 +57,9 @@ class JailbreakFlow(
         }
         log("✓ kernelsu 已加载")
 
-        log("=== 5/6 安装 KernelSU Manager ===")
-        val install = adb.shell("pm install -r -g /data/local/tmp/manager.apk 2>&1 | tail -n 3")
-        log(install.trim())
+        log("=== 5/6 检查 KernelSU Manager ===")
+        val hasManager = adb.shell("pm list packages who.is.skye.kernalsu").contains("who.is.skye.kernalsu")
+        log(if (hasManager) "✓ Manager 已安装" else "⚠ 未安装 KernelSU Manager：先装上它才能给 App 授权 root")
 
         log("=== 6/6 完成 ===")
         log("临时 root 重启后失效；重启后再点一次即可。")
@@ -71,7 +71,6 @@ class JailbreakFlow(
             "ksu/kernelsu.ko" to "/data/local/tmp/kernelsu.ko",
             "ksu/ksud" to "/data/local/tmp/ksud",
             "ksu/busybox" to "/data/local/tmp/busybox",
-            "ksu/manager.apk" to "/data/local/tmp/manager.apk",
             "su" to "/data/local/tmp/su",
             "sumyd" to "/data/local/tmp/sumyd",
             "r.sh" to "/data/local/tmp/r.sh",

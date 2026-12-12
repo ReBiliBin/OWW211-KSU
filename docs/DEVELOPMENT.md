@@ -46,7 +46,7 @@ app/src/main/
 ├── assets/r.sh                uid0 常驻通道（.dfr 文件协议）
 ├── assets/m.img / blocks/     载荷镜像与 36 个块
 ├── assets/dfroot.apk          DirtyFrag 载荷 app（com.furruka.ghost）
-├── assets/ksu/                kernelsu.ko / ksud / busybox / manager.apk
+├── assets/ksu/                kernelsu.ko / ksud / busybox（Manager 由用户自行安装）
 └── java/com/oww/jailbreak/
     ├── MainActivity.kt        状态 / 一键越狱 / 重启 / 实时日志
     ├── AboutActivity.kt       隐藏关于页（点主页标题进入）
@@ -64,8 +64,8 @@ docs/                          截图与文档
 ① 门禁：OWW211 + A.142 + 5.4.134-perf-00522
 ② Shizuku shell（uid2000）
 ③ 喷写前预置（内存充裕时做重活）：
-   ├─ Manager 未装/过旧 → 写 _ksu_manager.apk → pm install → 删除
    └─ ko / ksud / busybox → /data/local/tmp
+      （Manager 不再打包，只做「是否已安装」检查）
 ④ 执行 _sumy_escalate.sh：
    stage1(h3+p00..p17) → stage2(p18..p27+h1) → 触发 → 等 ready
 ⑤ 验证 .dfr/ready + r.sh pid

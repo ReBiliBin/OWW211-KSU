@@ -20,7 +20,12 @@
 
 ## 使用前准备
 
-越狱需要借用 **Shizuku** 提供的 shell 权限，所以要一次性装好并激活它：
+**先装好 KernelSU Manager**（`who.is.skye.kernalsu`，sKernelSU v3.3.1+83 / 32763）。
+
+> 从 0.2.0 起 Manager 不再打包进本 App：13MB 的安装包会明显挤占这台 860MB 设备的内存。
+> 没装 Manager 也能越狱，但装完才方便给 App 授权 root。
+
+再装 **Shizuku** 并激活它（越狱需要借它的 shell 权限，一次性）：
 
 1. 在手表上安装 Shizuku（或 Shevery）；
 2. 用一次电脑激活：
