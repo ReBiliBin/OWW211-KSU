@@ -181,6 +181,21 @@ private const val DF_PKG = "com.furruka.ghost"
         }
 
         runCatching { RootBridge.closeQuietly() }
+
+        // ---- 13. 释放内存：停掉 Shizuku 与残留进程 ----
+        // 设备只有 860MB，越狱完成后 pstore 抓到的是
+        //   "Kernel panic - not syncing: System is deadlocked on memory"
+        // 这里用 root 通道把 Shizuku（已无用）停掉并丢页缓存，给 Manager 腾地方。
+        val freeMem = runCatching {
+            RootBridge.execFile(
+                "pkill -f shizuku_server 2>/dev/null; pkill -f libshizuku.so 2>/dev/null; " +
+                    "sleep 1; sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; " +
+                    "echo __FREE__\$(grep MemAvailable /proc/meminfo)",
+                15_000,
+            )
+        }.getOrNull()
+        com.oww.jailbreak.JbLog.line("[mem] " + (freeMem?.out?.replace('\n', '|') ?: "释放失败"))
+
         step(13, "完成")
         return Result(
             true,
@@ -247,6 +262,9 @@ private const val DF_PKG = "com.furruka.ghost"
             // 部署走 .dfr 的 su（不经过 KSU 的 execve 钩子），放进 KSU bin 目录
             append("cp -f /data/local/tmp/su ").append(KsuAssets.KSU_BIN_DIR).append("/su 2>/dev/null; ")
             append("chmod 0755 /data/local/tmp/su ").append(KsuAssets.KSU_BIN_DIR).append("/su 2>/dev/null; ")
+            // dfselperm 是 DirtyFrag 载荷的 SELinux 模块，和我们同时改安全钩子会互相踩坏
+            // 内核链表（pstore: __wake_up_common 页错误，Tainted OE）。加载前先卸掉它。
+            append("rmmod dfselperm 2>/dev/null; ")
             append("echo __DEPLOY_OK__; ")
             append("grep -q '^kernelsu ' /proc/modules || insmod ")
                 .append(KsuAssets.MODULE_STAGE).append(' ').append(KsuAssets.INSMOD_PARAMS).append("; ")
