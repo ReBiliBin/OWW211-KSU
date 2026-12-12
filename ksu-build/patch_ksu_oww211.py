@@ -500,23 +500,25 @@ txt = txt.replace(old_lkm_init, new_lkm_init, 1)
 ksu_c.write_text(txt)
 print('All OWW211 ARMv7 5.4.134 LKM patches applied cleanly!')
 
-# 5. 诊断开关：让 patch_ro_slot 完全不动内核 text（默认关闭）
-#    需要做对照实验时设置环境变量 OWW211_DIAG_NO_RO_PATCH=1。
+# 5. 关键修复：patch_ro_slot 完全不动内核 text
+#    ARM32 + STRICT_KERNEL_RWX 下用 vmap 改内核 text 会写坏错误的物理页，
+#    实测随机把 binder 等函数的指令改坏（Oops: undefined instruction）。
+#    越狱不需要它：root 由 .dfr 通道的 su 提供。
 vp_h2 = k / 'downstream/vmap_patch.h'
 txt = vp_h2.read_text()
-if os.environ.get('OWW211_DIAG_NO_RO_PATCH') == '1' and 'OWW211_DIAG_NO_RO_PATCH' not in txt:
+if 'OWW211_NO_RO_PATCH' not in txt:
     head = '#ifndef __KSU_H_VMAP_PATCH\n#define __KSU_H_VMAP_PATCH\n'
     if head in txt:
-        txt = txt.replace(head, head + '\n#define OWW211_DIAG_NO_RO_PATCH 1\n', 1)
+        txt = txt.replace(head, head + '\n#define OWW211_NO_RO_PATCH 1\n', 1)
     else:
-        txt = '#define OWW211_DIAG_NO_RO_PATCH 1\n' + txt
+        txt = '#define OWW211_NO_RO_PATCH 1\n' + txt
     old_null = '\tif (!slot_ptr || !new_ptr)\n\t\treturn -EINVAL;\n'
     new_null = ('\tif (!slot_ptr || !new_ptr)\n\t\treturn -EINVAL;\n\n'
-                '#ifdef OWW211_DIAG_NO_RO_PATCH\n'
+                '#ifdef OWW211_NO_RO_PATCH\n'
                 '\t/* 诊断：完全不修改内核 text */\n'
                 '\treturn 0;\n'
                 '#endif\n')
     assert old_null in txt, 'patch_ro_slot null check not found'
     txt = txt.replace(old_null, new_null, 1)
     vp_h2.write_text(txt)
-    print('Applied OWW211_DIAG_NO_RO_PATCH (patch_ro_slot is a no-op)')
+    print('Applied OWW211_NO_RO_PATCH (patch_ro_slot is a no-op)')

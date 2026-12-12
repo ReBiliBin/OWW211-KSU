@@ -34,7 +34,7 @@ private const val DF_PKG = "com.furruka.ghost"
 
     /** 内置资产的精确字节数，用来在设备端确认写入没有被截断。 */
     private val EXPECTED_SIZE = mapOf(
-        KsuAssets.MODULE to 236556L,
+        KsuAssets.MODULE to 235696L,
         KsuAssets.KSUD to 3_970_912L,
         KsuAssets.BUSYBOX to 1_282_796L,
     )

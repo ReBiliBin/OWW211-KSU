@@ -220,6 +220,19 @@ object RootBridge {
     fun channelReady(): Boolean {
         val text = readText(READY, 2048) ?: return false
         if (!text.lineSequence().any { it.trim() == "uid=0" }) return false
+        // 重启后 ready 文件还在，pid 也可能被复用。用 uptime 判断这份 ready 是不是
+        // 本次开机写的：ready 里的 uptime 大于当前系统 uptime ⇒ 上次开机的残留。
+        val readyUp = text.lineSequence()
+            .firstOrNull { it.startsWith("uptime=") }
+            ?.removePrefix("uptime=")
+            ?.trim()
+            ?.split(' ')
+            ?.firstOrNull()
+            ?.toDoubleOrNull()
+        val nowUp = runCatching {
+            File("/proc/uptime").readText().trim().split(' ').firstOrNull()?.toDoubleOrNull()
+        }.getOrNull()
+        if (readyUp != null && nowUp != null && readyUp > nowUp + 10.0) return false
         val pid = text.lineSequence()
             .firstOrNull { it.startsWith("pid=") }
             ?.removePrefix("pid=")
