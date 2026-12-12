@@ -16,3 +16,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "OWWJailbreak"
 include(":app")
+include(":libadb")
+include(":phone")

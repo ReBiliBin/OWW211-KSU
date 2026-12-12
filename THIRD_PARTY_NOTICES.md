@@ -19,3 +19,24 @@
 本仓库以 GPL-3.0 整体发布，完整许可证文本见 [LICENSE](LICENSE)。
 
 如你是某个组件的作者且认为本项目的使用方式不当，请通过项目主页联系我们，我们会及时处理。
+
+## LibADB Android (vendored)
+
+- 来源: https://github.com/MuntashirAkon/libadb-android (tag 3.1.1)
+- 许可: Apache-2.0 / GPL-3.0-or-later 双许可，本项目按 Apache-2.0 使用
+- 位置: `libadb/`
+- 本地修改: 仅两处，见 `libadb/PATCHES.md`
+  - `AdbConnection` 增加「任意输入/输出流」构造函数，用于 USB OTG 传输
+  - `KeyPair` 与 4 参构造改为 public，供手机端直接构造连接
+
+## BouncyCastle
+
+- `org.bouncycastle:bcprov-jdk15to18` / `bcpkix-jdk15to18` 1.87
+- 许可: Bouncy Castle License (MIT 风格)
+- 用途: 生成 ADB 认证所需的 RSA 密钥与自签名证书
+
+## spake2-java
+
+- `com.github.MuntashirAkon.spake2-java:spake2-java:3.0.0`
+- 许可: Apache-2.0
+- 用途: LibADB 的无线调试配对支持（本项目暂未使用配对功能）
