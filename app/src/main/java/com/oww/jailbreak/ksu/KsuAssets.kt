@@ -43,8 +43,15 @@ object KsuAssets {
     const val KSUD_TARGET = "$ADB_DIR/ksud"
     const val BUSYBOX_TARGET = "$KSU_BIN_DIR/busybox"
 
-    /** 与 load_kernelsu.sh 的默认值一致：允许 shell 域 su，先保持 Permissive 方便调试。 */
-    const val INSMOD_PARAMS = "allow_shell=1 enforce_selinux=0"
+    /**
+     * insmod 参数。
+     *
+     * 诊断实验：先关掉所有内核钩子特性（su_compat / kernel_umount / sulog /
+     * adb_root / selinux_hide / shell_su_adb_only），观察随机内存破坏是否消失。
+     * su 由我们自己的 .dfr 脚本提供，不依赖 su_compat。
+     */
+    const val INSMOD_PARAMS = "allow_shell=1 enforce_selinux=0 " +
+        "force_feature=su_compat:0,kernel_umount:0,sulog:0,adb_root:0,selinux_hide:0,shell_su_adb_only:0"
 
     fun open(ctx: Context, name: String): InputStream = ctx.assets.open("$ASSET_DIR/$name")
 }
