@@ -327,30 +327,6 @@ private const val DF_PKG = "com.furruka.ghost"
     private fun readEnforce(): String = runCatching {
         File("/sys/fs/selinux/enforce").readText().trim().let { if (it == "0") "Permissive" else "Enforcing" }
     }.getOrDefault("?")
-
-    /** KSU 已经接管后再慢慢部署 ksud / busybox。 */
-    private suspend fun deployUserspace(ctx: Context, skipStage: Boolean = false): Boolean {
-        val staged = skipStage || (
-            stageAsset(ctx, KsuAssets.KSUD, KsuAssets.KSUD_STAGE, "755") &&
-                stageAsset(ctx, KsuAssets.BUSYBOX, KsuAssets.BUSYBOX_STAGE, "755")
-            )
-        if (!staged) return false
-        val cmd = buildString {
-            append("mkdir -p ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR)
-            append(' ').append(KsuAssets.KSU_DIR).append("/log /data/adb/modules; ")
-            append("cp -f ").append(KsuAssets.KSUD_STAGE).append(' ').append(KsuAssets.KSUD_TARGET).append("; ")
-            append("cp -f ").append(KsuAssets.BUSYBOX_STAGE).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
-            append("chown 0:0 ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
-            append("chmod 0755 ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
-            append("chmod 0755 ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR).append("; ")
-            append("ln -sf ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.KSU_BIN_DIR).append("/ksud; ")
-            append("echo __KSU_DEPLOY_OK__")
-        }
-        val r = runRoot(cmd, 90_000)
-        com.oww.jailbreak.JbLog.line("[deploy-userspace] " + r.out.replace('\n', '|'))
-        return r.out.contains("__KSU_DEPLOY_OK__")
-    }
-
     private suspend fun moduleLoaded(): Boolean {
         val r = runRoot("grep -c '^kernelsu ' /proc/modules 2>/dev/null", 15_000)
         return r.out.trim().lineSequence().lastOrNull { it.trim().isNotEmpty() }?.trim() == "1"
@@ -377,44 +353,6 @@ private const val DF_PKG = "com.furruka.ghost"
             selinux = enf,
         )
     }
-
-    private suspend fun verifySu(): SuCheck {
-        // uid2000 shell 通道可用时才能真正验证 `su`（allow_shell=1 只放行 shell 域）；
-        // 只有 uid0 通道时退一步验证"内核模块 + ksud 能读 supercall"，这已足以证明 LKM 生效。
-        val hasShell = Shell.hasPermission()
-        val cmd = if (hasShell) {
-            buildString {
-                append("echo __U__\$(su -c 'id -u' 2>/dev/null | head -1); ")
-                append("echo __C__\$(su -c 'cat /proc/self/attr/current' 2>/dev/null | head -1); ")
-                append("echo __V__\$(su -c '").append(KsuAssets.KSUD_TARGET)
-                    .append(" debug version' 2>/dev/null | head -1); ")
-                append("echo __E__\$(getenforce 2>/dev/null)")
-            }
-        } else {
-            buildString {
-                append("echo __U__; echo __C__; ")
-                append("echo __V__\$(").append(KsuAssets.KSUD_TARGET)
-                    .append(" debug version 2>/dev/null | head -1); ")
-                append("echo __E__\$(getenforce 2>/dev/null)")
-            }
-        }
-        val out = if (hasShell) Shell.exec(cmd, 30_000).out else runRoot(cmd, 30_000).out
-        val map = out.lineSequence().mapNotNull { line ->
-            val m = Regex("^__(U|C|V|E)__(.*)$").matchEntire(line.trim()) ?: return@mapNotNull null
-            m.groupValues[1] to m.groupValues[2].trim()
-        }.toMap()
-        val uid = map["U"].orEmpty()
-        val ctx = map["C"].orEmpty()
-        val version = map["V"].orEmpty().substringAfter("Kernel Version:", map["V"].orEmpty()).trim()
-        val kernelAnswers = map["V"].orEmpty().contains("Kernel Version:")
-        return SuCheck(
-            ok = uid == "0" || (!hasShell && kernelAnswers),
-            detail = if (hasShell) "uid=$uid context=$ctx" else "ksud=${map["V"].orEmpty().ifEmpty { "无响应" }}",
-            kernelVersion = version,
-            selinux = map["E"].orEmpty(),
-        )
-    }
-
     private fun managerReady(ctx: Context): Boolean =
         installedManagerVersionCode(ctx) >= KsuAssets.MANAGER_VERSION_CODE
 

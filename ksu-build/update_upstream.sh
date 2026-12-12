@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 用上游某个 release 的 Manager / ksud / ko 更新 App 资产并同步版本号
+# 用上游某个 release 的 Manager（仅读版本号）/ ksud / ko 更新 App 资产并同步版本号
+# Manager 本身不再打包进 APK。
 #
 #   ./ksu-build/update_upstream.sh <manager.apk> <ksud> [kernelsu.ko] [aapt2]
 #
@@ -20,7 +21,6 @@ AAPT2="${4:-aapt2}"
 VCODE=$("$AAPT2" dump badging "$MANAGER" 2>/dev/null | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" | head -1)
 [ -n "$VCODE" ] || { echo "无法读取 Manager versionCode（aapt2 路径对吗？）"; exit 1; }
 
-cp "$MANAGER" "$ASSETS/manager.apk"
 cp "$KSUD" "$ASSETS/ksud"
 chmod 755 "$ASSETS/ksud" || true
 

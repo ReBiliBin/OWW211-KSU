@@ -204,7 +204,14 @@ class MainActivity : Activity() {
                 }
                 appendLog(result.message)
                 setStatus(if (result.ok) "越狱成功" else "越狱未完成", result.ok)
-                // 不再自动打开 Manager：成功后的自动跳转反而容易把设备/进程搞死，交给用户手点。
+                // 成功后主动退出：这台表只有 860MB，而崩溃都发生在「加载成功之后」的窗口。
+                // App 自己挂着前台服务 + 每秒轮询，是这个窗口里最大的内存噪音源。
+                if (result.ok) {
+                    appendLog("3 秒后自动退出，把内存让给系统…")
+                    kotlinx.coroutines.delay(3_000)
+                    JailbreakService.stop(this@MainActivity)
+                    finishAndRemoveTask()
+                }
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {

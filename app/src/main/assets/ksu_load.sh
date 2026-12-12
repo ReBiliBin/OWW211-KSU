@@ -66,4 +66,3 @@ sync
 echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
 echo "freed=$(grep MemAvailable /proc/meminfo 2>/dev/null)" >> "$LOG" 2>/dev/null
 chmod 666 "$LOG" 2>/dev/null
-chmod 666 "$LOG" 2>/dev/null

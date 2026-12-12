@@ -134,8 +134,8 @@ jobs:
             自动更新：
             - `kernelsu.ko`：用设备内核配置 + `Module.symvers` + OWW211 结构体补丁编译，`verify_ko.py` 校验通过
             - `ksud`：上游 `ksud-armv7-linux-androideabi`
-            - `manager.apk`：上游同版本 APK
-            - `KsuAssets.MANAGER_VERSION_CODE` / `MODULE_SHA256` / `EXPECTED_SIZE`
+            - `MANAGER_VERSION_CODE`：取自上游 APK（APK 本身不再打包）
+            - `MODULE_SHA256` / `EXPECTED_SIZE`
 
             **合并前请在设备上验证**：
             1. 安装本 PR 构建的 APK（或本地 `gradlew assembleDebug`）

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 把新编出的 ko / Manager 同步进 App 资产，并自动更新尺寸与 SHA-256 常量。
+# 把新编出的 ko 同步进 App 资产，并自动更新尺寸与 SHA-256 常量。
+# Manager 不再打包，第二个参数只保留兼容（传 - 即可）。
 #
 #   ./ksu-build/update_app_assets.sh dist/kernelsu.ko /path/to/manager.apk 32763
 #
@@ -21,13 +22,7 @@ DEST_KO="$ROOT/app/src/main/assets/ksu/kernelsu.ko"
 if [ "$(realpath "$KO")" != "$(realpath "$DEST_KO")" ]; then
     cp "$KO" "$DEST_KO"
 fi
-if [ -n "$MANAGER" ] && [ "$MANAGER" != "-" ]; then
-    [ -f "$MANAGER" ] || { echo "找不到 $MANAGER"; exit 1; }
-    DEST_APK="$ROOT/app/src/main/assets/ksu/manager.apk"
-    if [ "$(realpath "$MANAGER")" != "$(realpath "$DEST_APK")" ]; then
-        cp "$MANAGER" "$DEST_APK"
-    fi
-fi
+# Manager 已不再打包进 APK，这里不再复制
 
 SIZE=$(stat -c %s "$ROOT/app/src/main/assets/ksu/kernelsu.ko")
 SHA=$(sha256sum "$ROOT/app/src/main/assets/ksu/kernelsu.ko" | cut -d' ' -f1)
