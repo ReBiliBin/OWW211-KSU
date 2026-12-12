@@ -99,7 +99,9 @@ object KsuStatusRepo {
             }
         }
         if (viaShell) {
-            val r = Shell.exec(probeCommand(withSu = true), 8_000)
+            // 不再在探测里调 `su -c`：pstore 显示模块加载后 su 路径会触发
+            // fput_many NULL deref 崩溃。模块是否在跑看 /proc/modules 就够了。
+            val r = Shell.exec(probeCommand(withSu = false), 8_000)
             if (r.ok) {
                 if (raw.isEmpty()) {
                     raw = r.out
