@@ -54,3 +54,16 @@ dmesg 2>/dev/null | grep -iE 'ksu|kernelsu|LSM:|replace_syscall' | tail -n 30 >>
 
 say "__DONE__"
 chmod 666 "$LOG" 2>/dev/null
+
+# ---- 加载成功后立刻腾内存 ----
+# pstore 显示加载成功后是 "System is deadlocked on memory"：模块本体
+# （SELinux policy / 钩子）吃掉了本就不多的连续内存。Shizuku 已经没用
+# （约 61MB），放在最后杀，避免影响前面任何一步。
+am kill-all 2>/dev/null
+sleep 1
+killall -q shizuku_server libshizuku.so 2>/dev/null
+sync
+echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+echo "freed=$(grep MemAvailable /proc/meminfo 2>/dev/null)" >> "$LOG" 2>/dev/null
+chmod 666 "$LOG" 2>/dev/null
+chmod 666 "$LOG" 2>/dev/null

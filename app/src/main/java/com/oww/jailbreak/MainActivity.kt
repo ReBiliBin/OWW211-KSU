@@ -49,6 +49,11 @@ class MainActivity : Activity() {
             runCatching { requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1) }
         }
         refresh()
+        // 调试入口：am start -n com.oww.jailbreak/.MainActivity --ez autostart true
+        // 正常点击按钮的行为不受影响。
+        if (intent?.getBooleanExtra("autostart", false) == true) {
+            statusView.postDelayed({ runCatching { startJailbreak() } }, 1_500)
+        }
     }
 
     override fun onDestroy() {
