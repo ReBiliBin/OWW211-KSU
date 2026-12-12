@@ -1,0 +1,47 @@
+#!/system/bin/sh
+# ksu_load.sh —— 对应电脑端 load_kernelsu.sh 的 [4/6] + [5/6] 两段
+# 由 root 通道执行（r.sh），不需要 Shizuku。
+# 结果写到 /data/local/tmp/ksu_load.log，App 轮询这个文件。
+LOG=/data/local/tmp/ksu_load.log
+: > "$LOG" 2>/dev/null
+chmod 666 "$LOG" 2>/dev/null
+
+say() { echo "$*" >> "$LOG"; }
+
+say "=== ksu_load start up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null) ==="
+
+# ---- 4/6 部署用户态（与电脑端一致）----
+mkdir -p /data/adb/ksu/bin /data/adb/ksu/log /data/adb/modules
+cp -f /data/local/tmp/ksud /data/adb/ksud
+cp -f /data/local/tmp/busybox /data/adb/ksu/bin/busybox
+chmod 0755 /data/adb /data/adb/ksu /data/adb/ksu/bin /data/adb/ksud /data/adb/ksu/bin/busybox
+say "deploy_ok rc=$?"
+
+# ---- 5/6 加载内核模块（与电脑端一致，参数也一致）----
+if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then
+  say "already_loaded"
+  say "__LOADED__"
+else
+  say "insmod /data/local/tmp/kernelsu.ko allow_shell=1 enforce_selinux=0"
+  insmod /data/local/tmp/kernelsu.ko allow_shell=1 enforce_selinux=0
+  rc=$?
+  say "insmod_rc=$rc"
+  if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then
+    say "__LOADED__"
+  else
+    say "__FAILED__"
+  fi
+fi
+
+# ---- ksud 生命周期（电脑端同样执行，失败忽略）----
+/data/adb/ksud post-fs-data >/dev/null 2>&1
+/data/adb/ksud services >/dev/null 2>&1
+/data/adb/ksud boot-completed >/dev/null 2>&1
+say "ksud_lifecycle_done"
+
+# ---- 附上内核日志便于排查 ----
+say "=== dmesg ==="
+dmesg 2>/dev/null | grep -iE 'ksu|kernelsu|LSM:|replace_syscall' | tail -n 30 >> "$LOG" 2>/dev/null
+
+say "__DONE__"
+chmod 666 "$LOG" 2>/dev/null

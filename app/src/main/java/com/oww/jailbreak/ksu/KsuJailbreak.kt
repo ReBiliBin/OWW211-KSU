@@ -34,7 +34,7 @@ private const val DF_PKG = "com.furruka.ghost"
 
     /** 内置资产的精确字节数，用来在设备端确认写入没有被截断。 */
     private val EXPECTED_SIZE = mapOf(
-        KsuAssets.MODULE to 235696L,
+        KsuAssets.MODULE to 236556L,
         KsuAssets.KSUD to 3_970_912L,
         KsuAssets.BUSYBOX to 1_282_796L,
         KsuAssets.MANAGER to 13_387_080L,
@@ -100,6 +100,15 @@ private const val DF_PKG = "com.furruka.ghost"
             Shell.writeStream(
                 "/data/local/tmp/su",
                 ctx.assets.open("su"),
+                "755",
+                deadlineMillis = 60_000,
+            )
+        }
+        // 设备端加载脚本：电脑端 load_kernelsu.sh 的 [4/6]+[5/6] 原样搬过来
+        runCatching {
+            Shell.writeStream(
+                "/data/local/tmp/ksu_load.sh",
+                ctx.assets.open("ksu_load.sh"),
                 "755",
                 deadlineMillis = 60_000,
             )
@@ -246,59 +255,38 @@ private const val DF_PKG = "com.furruka.ghost"
     }
 
     /** 与电脑端一致：同一个 root shell 里先部署 ksud/busybox，再 insmod。 */
+    /**
+     * 对应电脑端 load_kernelsu.sh 的 [4/6] + [5/6]。
+     *
+     * 电脑端能稳定加载，靠的就是「不折腾」：mkdir/cp/chmod → insmod（同一组参数）
+     * → ksud 生命周期 → dmesg，不杀 Shizuku、不动 DF、不清缓存。
+     * 这里把这段原样做成设备端脚本 /data/local/tmp/ksu_load.sh，交给 root 通道
+     * (r.sh) 执行，App 只轮询它的日志文件。
+     */
     private suspend fun deployAndLoad(): String {
-        val token = "__TOK_" + System.currentTimeMillis().toString(36) + "__"
-        val cmd = buildString {
-            // 先腾内存：pstore 证明崩溃前是 OOM 大规模杀进程（systemui/bluetooth/binder
-            // 被 oom_score_adj -800 的规则杀掉），随后它们在途的 GPU fence / binder
-            // 节点被踩坏，表现为各种"随机位置"panic。shizuku_server 单个就占 ~61MB，
-            // 而部署已经不需要它（r.sh 走 .dfr 文件通道自己执行）。
-            append("killall -q shizuku_server libshizuku.so 2>/dev/null; ")
-            append("sleep 1; sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; ")
-            append("echo ").append(token).append("; ")
-            append("echo __FREE__\$(grep MemAvailable /proc/meminfo); ")
-            append("mkdir -p ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR)
-            append(' ').append(KsuAssets.KSU_DIR).append("/log /data/adb/modules; ")
-            append("cp -f ").append(KsuAssets.KSUD_STAGE).append(' ').append(KsuAssets.KSUD_TARGET).append("; ")
-            append("cp -f ").append(KsuAssets.BUSYBOX_STAGE).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
-            append("chown 0:0 ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
-            append("chmod 0755 ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
-            append("chmod 0755 ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR).append("; ")
-            append("ln -sf ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.KSU_BIN_DIR).append("/ksud; ")
-            // 部署走 .dfr 的 su（不经过 KSU 的 execve 钩子），放进 KSU bin 目录
-            append("cp -f /data/local/tmp/su ").append(KsuAssets.KSU_BIN_DIR).append("/su 2>/dev/null; ")
-            append("chmod 0755 /data/local/tmp/su ").append(KsuAssets.KSU_BIN_DIR).append("/su 2>/dev/null; ")
-            // dfselperm 是 DirtyFrag 载荷的 SELinux 模块，和我们同时改安全钩子会互相踩坏
-            // 内核链表（pstore: __wake_up_common 页错误，Tainted OE）。加载前先卸掉它。
-            append("rmmod dfselperm 2>/dev/null; ")
-            append("echo __DEPLOY_OK__; ")
-            append("grep -q '^kernelsu ' /proc/modules || insmod ")
-                .append(KsuAssets.MODULE_STAGE).append(' ').append(KsuAssets.INSMOD_PARAMS).append("; ")
-            append("echo __MOD__\$(grep -c '^kernelsu ' /proc/modules); ")
-            append("echo __E__\$(getenforce); ")
-            append("echo __VER__\$(/data/adb/ksud debug version 2>/dev/null | head -1); ")
-            // 诊断：抓上次崩溃的**头部**（Oops 原文 + 调用栈），而不是尾部
-            append("echo __PSTORE__; grep -a -m1 -B2 -A30 -E 'Unable to handle|Internal error|Kernel panic|BUG:|rcu: INFO' ")
-                .append("/sys/fs/pstore/dmesg-ramoops-0 2>/dev/null | head -40; ")
-            append("echo __DMESG__; dmesg 2>/dev/null | grep -aE 'KernelSU|Unable|Oops|panic|BUG' | tail -n 15")
-        }
-        // 发完不管：App 只负责把命令原子地放进 .dfr，由 r.sh(root) 执行。
-        // 这样即使 App 被 lmkd 杀掉，越狱也能自己跑完；结果用 /proc/modules 判断
-        // （任何进程都能读，不需要 root，也不需要 App 活着等 relay）。
-        val submitted = submitDfr(cmd)
-        com.oww.jailbreak.JbLog.line("[deploy] 已提交=$submitted，等待内核模块出现…")
+        val submitted = submitDfr("sh /data/local/tmp/ksu_load.sh")
+        com.oww.jailbreak.JbLog.line("[deploy] 已提交=$submitted（设备端 ksu_load.sh）")
         if (!submitted) return ""
-        val deadline = System.currentTimeMillis() + 90_000
+        val logFile = File("/data/local/tmp/ksu_load.log")
+        val deadline = System.currentTimeMillis() + 120_000
         while (System.currentTimeMillis() < deadline) {
-            // Shizuku 已被杀，只能看 r.sh 写出的结果文件；用本次唯一 token 防止
-            // 把上一次运行残留的 __MOD__1 当成本次结果。
-            if (outHasToken(token)) {
-                com.oww.jailbreak.JbLog.line("[deploy] 结果文件确认 kernelsu 已加载")
-                return "__MOD__1|__E__" + readEnforce() + "|__VER__Kernel Version: " + KsuAssets.MANAGER_VERSION_CODE
+            val text = runCatching { logFile.readText() }.getOrDefault("")
+            if (text.contains("__DONE__")) {
+                val loaded = text.contains("__LOADED__")
+                com.oww.jailbreak.JbLog.line(
+                    "[deploy] 脚本结束 loaded=" + loaded + " " +
+                        text.lineSequence().filter { it.contains("insmod_rc") || it.contains("__FAILED__") }
+                            .joinToString(" "),
+                )
+                return if (loaded) {
+                    "__MOD__1|__E__" + readEnforce() + "|__VER__Kernel Version: " + KsuAssets.MANAGER_VERSION_CODE
+                } else {
+                    ""
+                }
             }
             kotlinx.coroutines.delay(1_000)
         }
-        com.oww.jailbreak.JbLog.line("[deploy] 90 秒内没等到 kernelsu 模块")
+        com.oww.jailbreak.JbLog.line("[deploy] 120 秒内脚本没跑完")
         return ""
     }
 
