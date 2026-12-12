@@ -23,8 +23,8 @@ if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then
   say "already_loaded"
   say "__LOADED__"
 else
-  say "insmod /data/local/tmp/kernelsu.ko allow_shell=1 enforce_selinux=0"
-  insmod /data/local/tmp/kernelsu.ko allow_shell=1 enforce_selinux=0
+  say "insmod /data/local/tmp/kernelsu.ko allow_shell=1 enforce_selinux=0 force_feature=selinux_hide:0"
+  insmod /data/local/tmp/kernelsu.ko allow_shell=1 enforce_selinux=0 force_feature=selinux_hide:0
   rc=$?
   say "insmod_rc=$rc"
   if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then

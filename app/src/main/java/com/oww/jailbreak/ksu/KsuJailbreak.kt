@@ -255,6 +255,12 @@ private const val DF_PKG = "com.furruka.ghost"
         val token = "tok" + System.currentTimeMillis().toString(36)
         // 清掉上一次的日志，避免把旧的 __DONE__ 当成本次结果
         runCatching { File("/data/local/tmp/ksu_load.log").delete() }
+        // 先把 Shizuku（约 61MB）停掉再加载：模块初始化要一次性分配大块内存，
+        // 而之前的 pstore 全都是 "System is deadlocked on memory"。
+        // 部署已经不需要 shell —— r.sh 走 .dfr 文件通道自己执行脚本。
+        submitDfr("killall -q shizuku_server libshizuku.so 2>/dev/null; " +
+            "sync; echo 3 > /proc/sys/vm/drop_caches; echo __FREED__$(grep MemAvailable /proc/meminfo)")
+        kotlinx.coroutines.delay(2_000)
         val submitted = submitDfr("sh /data/local/tmp/ksu_load.sh " + token)
         com.oww.jailbreak.JbLog.line("[deploy] 已提交=$submitted（设备端 ksu_load.sh $token）")
         if (!submitted) return ""
