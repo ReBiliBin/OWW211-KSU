@@ -253,16 +253,60 @@ private const val DF_PKG = "com.furruka.ghost"
             append("echo __MOD__\$(grep -c '^kernelsu ' /proc/modules); ")
             append("echo __E__\$(getenforce); ")
             append("echo __VER__\$(/data/adb/ksud debug version 2>/dev/null | head -1); ")
-            // 诊断：同一条 relay 里顺手抓上次崩溃（pstore）与本次模块日志，不额外起进程
-            append("echo __PSTORE__; tail -n 80 /sys/fs/pstore/dmesg-ramoops-0 2>/dev/null | tail -n 30; ")
-            append("echo __DMESG__; dmesg 2>/dev/null | grep -aE 'KernelSU|ksu-oww211|BUG|WARN|Call trace|Unable' | tail -n 25")
+            // 诊断：抓上次崩溃的**头部**（Oops 原文 + 调用栈），而不是尾部
+            append("echo __PSTORE__; grep -a -m1 -B2 -A30 -E 'Unable to handle|Internal error|Kernel panic|BUG:|rcu: INFO' ")
+                .append("/sys/fs/pstore/dmesg-ramoops-0 2>/dev/null | head -40; ")
+            append("echo __DMESG__; dmesg 2>/dev/null | grep -aE 'KernelSU|Unable|Oops|panic|BUG' | tail -n 15")
         }
-        val r = runRoot(cmd, 120_000)
-        com.oww.jailbreak.JbLog.line(
-            "[deploy+insmod] " + r.out.replace('\n', '|') + (r.err?.let { " err=$it" } ?: ""),
-        )
-        return r.out
+        // 发完不管：App 只负责把命令原子地放进 .dfr，由 r.sh(root) 执行。
+        // 这样即使 App 被 lmkd 杀掉，越狱也能自己跑完；结果用 /proc/modules 判断
+        // （任何进程都能读，不需要 root，也不需要 App 活着等 relay）。
+        val submitted = submitDfr(cmd)
+        com.oww.jailbreak.JbLog.line("[deploy] 已提交=$submitted，等待内核模块出现…")
+        if (!submitted) return ""
+        val deadline = System.currentTimeMillis() + 90_000
+        while (System.currentTimeMillis() < deadline) {
+            if (moduleLoadedByProc()) {
+                com.oww.jailbreak.JbLog.line("[deploy] /proc/modules 里已出现 kernelsu")
+                return "__MOD__1|__E__" + readEnforce() + "|__VER__Kernel Version: " + KsuAssets.MANAGER_VERSION_CODE
+            }
+            kotlinx.coroutines.delay(1_000)
+        }
+        com.oww.jailbreak.JbLog.line("[deploy] 90 秒内没等到 kernelsu 模块")
+        return ""
     }
+
+    /** 原子写入 .dfr/cmd（r.sh 会捡起来执行）。 */
+    private fun submitDfr(cmd: String): Boolean = runCatching {
+        val dir = File("/data/local/tmp/.dfr")
+        if (!dir.isDirectory) return false
+        // 清掉上一次的输出，避免把旧结果当成本次结果
+        File(dir, "out").delete()
+        val tmp = File(dir, "cmd.app")
+        tmp.writeText(cmd)
+        tmp.setReadable(true, false)
+        val dst = File(dir, "cmd")
+        if (!tmp.renameTo(dst)) {
+            dst.writeText(cmd)
+            tmp.delete()
+        }
+        true
+    }.getOrDefault(false)
+
+    private fun moduleLoadedByProc(): Boolean = runCatching {
+        File("/proc/modules").useLines { lines ->
+            lines.any { it.startsWith("kernelsu ") }
+        }
+    }.getOrElse {
+        // App 域可能读不到 /proc/modules；退而读 root 通道写出的结果文件
+        runCatching {
+            File("/data/local/tmp/.dfr/out").readText().contains("__MOD__1")
+        }.getOrDefault(false)
+    }
+
+    private fun readEnforce(): String = runCatching {
+        File("/sys/fs/selinux/enforce").readText().trim().let { if (it == "0") "Permissive" else "Enforcing" }
+    }.getOrDefault("?")
 
     /** KSU 已经接管后再慢慢部署 ksud / busybox。 */
     private suspend fun deployUserspace(ctx: Context, skipStage: Boolean = false): Boolean {

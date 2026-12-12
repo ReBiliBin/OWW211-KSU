@@ -11,6 +11,7 @@ import android.widget.TextView
 import com.oww.jailbreak.ksu.KsuAssets
 import com.oww.jailbreak.ksu.KsuJailbreak
 import com.oww.jailbreak.ksu.KsuStatusRepo
+import com.oww.jailbreak.root.RootBridge
 import com.oww.jailbreak.root.Shell
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -94,7 +95,7 @@ class MainActivity : Activity() {
         managerButton = Button(this).apply {
             text = "打开 KernelSU"
             isEnabled = false
-            setOnClickListener { openManager() }
+            setOnClickListener { scope.launch { openManagerSafely() } }
         }
         unloadButton = Button(this).apply {
             text = "重启手表"
@@ -198,7 +199,7 @@ class MainActivity : Activity() {
                 }
                 appendLog(result.message)
                 setStatus(if (result.ok) "越狱成功" else "越狱未完成", result.ok)
-                if (result.ok) scheduleManagerLaunch()
+                // 不再自动打开 Manager：成功后的自动跳转反而容易把设备/进程搞死，交给用户手点。
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -211,29 +212,37 @@ class MainActivity : Activity() {
         }
     }
 
-    /**
-     * 越狱成功后延迟打开 Manager。
-     *
-     * 不能紧接着 insmod 就开：刚 Permissive + 加载模块时内存最紧，
-     * 直接拉起 13MB 的 Manager 会 OOM 重启（实测在 KSU 13/13 后必现）。
-     * 这里等 15 秒并检查 MemAvailable，内存不够就只提示，不冒险。
-     */
-    private fun scheduleManagerLaunch() {
-        scope.launch {
-            appendLog("15 秒后自动打开 KernelSU…")
-            kotlinx.coroutines.delay(15_000)
-            val availKb = runCatching {
-                java.io.File("/proc/meminfo").readLines()
-                    .firstOrNull { it.startsWith("MemAvailable:") }
-                    ?.filter { it.isDigit() }?.toLong()
-            }.getOrNull() ?: 0L
-            if (availKb in 1..250_000) {
-                appendLog("可用内存偏低（${availKb / 1024} MB），跳过自动打开；请手动点「打开 KERNELSU」")
-                return@launch
-            }
-            openManager()
+    private suspend fun openManagerSafely() {
+        val before = memAvailableMb()
+        val cleanup = withContext(Dispatchers.IO) {
+            runCatching {
+                RootBridge.execFile(
+                    "pkill -f shizuku_server 2>/dev/null; " +
+                        "pkill -f libshizuku.so 2>/dev/null; " +
+                        "sleep 1; " +
+                        "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; " +
+                        "echo __FREE__\$(grep MemAvailable /proc/meminfo)",
+                    8_000,
+                )
+            }.getOrNull()
         }
+        appendLog("[manager] 清理: " + (cleanup?.out?.replace('\n', ' ') ?: "无响应"))
+        val after = memAvailableMb()
+        appendLog("[manager] 可用内存 ${before}MB → ${after}MB")
+        if (after in 1..200) {
+            appendLog("[manager] 内存仍然偏低（${after}MB），先别开 Manager；等几秒再点一次")
+            return
+        }
+        // 让本进程退到后台、停掉前台服务，把优先级和内存让给 Manager
+        JailbreakService.stop(this)
+        openManager()
     }
+
+    private fun memAvailableMb(): Long = runCatching {
+        java.io.File("/proc/meminfo").readLines()
+            .firstOrNull { it.startsWith("MemAvailable:") }
+            ?.filter { it.isDigit() }?.toLong()?.div(1024)
+    }.getOrNull() ?: 0L
 
     /**
      * 临时 root 的唯一安全退出方式是重启。
