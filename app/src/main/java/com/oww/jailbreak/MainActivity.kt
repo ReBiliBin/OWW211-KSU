@@ -217,8 +217,8 @@ class MainActivity : Activity() {
         val cleanup = withContext(Dispatchers.IO) {
             runCatching {
                 RootBridge.execFile(
-                    "pkill -f shizuku_server 2>/dev/null; " +
-                        "pkill -f libshizuku.so 2>/dev/null; " +
+                    "killall -q shizuku_server libshizuku.so 2>/dev/null; " +
+                        
                         "sleep 1; " +
                         "sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; " +
                         "echo __FREE__\$(grep MemAvailable /proc/meminfo)",

@@ -34,7 +34,7 @@ private const val DF_PKG = "com.furruka.ghost"
 
     /** 内置资产的精确字节数，用来在设备端确认写入没有被截断。 */
     private val EXPECTED_SIZE = mapOf(
-        KsuAssets.MODULE to 236556L,
+        KsuAssets.MODULE to 235696L,
         KsuAssets.KSUD to 3_970_912L,
         KsuAssets.BUSYBOX to 1_282_796L,
         KsuAssets.MANAGER to 13_387_080L,
@@ -185,7 +185,7 @@ private const val DF_PKG = "com.furruka.ghost"
         // 这里用 root 通道把 Shizuku（已无用）停掉并丢页缓存，给 Manager 腾地方。
         val freeMem = runCatching {
             RootBridge.execFile(
-                "pkill -f shizuku_server 2>/dev/null; pkill -f libshizuku.so 2>/dev/null; " +
+                "killall -q shizuku_server libshizuku.so 2>/dev/null; " +
                     "sleep 1; sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; " +
                     "echo __FREE__\$(grep MemAvailable /proc/meminfo)",
                 15_000,
@@ -247,7 +247,16 @@ private const val DF_PKG = "com.furruka.ghost"
 
     /** 与电脑端一致：同一个 root shell 里先部署 ksud/busybox，再 insmod。 */
     private suspend fun deployAndLoad(): String {
+        val token = "__TOK_" + System.currentTimeMillis().toString(36) + "__"
         val cmd = buildString {
+            // 先腾内存：pstore 证明崩溃前是 OOM 大规模杀进程（systemui/bluetooth/binder
+            // 被 oom_score_adj -800 的规则杀掉），随后它们在途的 GPU fence / binder
+            // 节点被踩坏，表现为各种"随机位置"panic。shizuku_server 单个就占 ~61MB，
+            // 而部署已经不需要它（r.sh 走 .dfr 文件通道自己执行）。
+            append("killall -q shizuku_server libshizuku.so 2>/dev/null; ")
+            append("sleep 1; sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; ")
+            append("echo ").append(token).append("; ")
+            append("echo __FREE__\$(grep MemAvailable /proc/meminfo); ")
             append("mkdir -p ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR)
             append(' ').append(KsuAssets.KSU_DIR).append("/log /data/adb/modules; ")
             append("cp -f ").append(KsuAssets.KSUD_STAGE).append(' ').append(KsuAssets.KSUD_TARGET).append("; ")
@@ -281,8 +290,10 @@ private const val DF_PKG = "com.furruka.ghost"
         if (!submitted) return ""
         val deadline = System.currentTimeMillis() + 90_000
         while (System.currentTimeMillis() < deadline) {
-            if (moduleLoadedByProc()) {
-                com.oww.jailbreak.JbLog.line("[deploy] /proc/modules 里已出现 kernelsu")
+            // Shizuku 已被杀，只能看 r.sh 写出的结果文件；用本次唯一 token 防止
+            // 把上一次运行残留的 __MOD__1 当成本次结果。
+            if (outHasToken(token)) {
+                com.oww.jailbreak.JbLog.line("[deploy] 结果文件确认 kernelsu 已加载")
                 return "__MOD__1|__E__" + readEnforce() + "|__VER__Kernel Version: " + KsuAssets.MANAGER_VERSION_CODE
             }
             kotlinx.coroutines.delay(1_000)
@@ -292,6 +303,11 @@ private const val DF_PKG = "com.furruka.ghost"
     }
 
     /** 原子写入 .dfr/cmd（r.sh 会捡起来执行）。 */
+    private fun outHasToken(token: String): Boolean = runCatching {
+        val text = File("/data/local/tmp/.dfr/out").readText()
+        text.contains(token) && text.contains("__MOD__1")
+    }.getOrDefault(false)
+
     private fun submitDfr(cmd: String): Boolean = runCatching {
         val dir = File("/data/local/tmp/.dfr")
         if (!dir.isDirectory) return false
@@ -308,14 +324,19 @@ private const val DF_PKG = "com.furruka.ghost"
         true
     }.getOrDefault(false)
 
-    private fun moduleLoadedByProc(): Boolean = runCatching {
-        File("/proc/modules").useLines { lines ->
-            lines.any { it.startsWith("kernelsu ") }
-        }
-    }.getOrElse {
-        // App 域可能读不到 /proc/modules；退而读 root 通道写出的结果文件
-        runCatching {
-            File("/data/local/tmp/.dfr/out").readText().contains("__MOD__1")
+    /**
+     * 判断 kernelsu 是否真的在主核里。
+     *
+     * App 域读不到 /proc/modules（EACCES），而 `.dfr/out` 可能是上一次运行留下的
+     * 旧结果（/data/local/tmp 跨重启保留），拿它判断会误判成功。这里优先用
+     * shell 去读，失败才退到文件。
+     */
+    private suspend fun moduleLoadedByProc(): Boolean {
+        val r = runCatching { Shell.exec("grep -c '^kernelsu ' /proc/modules 2>/dev/null", 5_000) }.getOrNull()
+        val n = r?.out?.trim()?.toIntOrNull()
+        if (n != null) return n > 0
+        return runCatching {
+            File("/proc/modules").useLines { lines -> lines.any { it.startsWith("kernelsu ") } }
         }.getOrDefault(false)
     }
 

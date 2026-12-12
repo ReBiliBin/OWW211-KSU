@@ -499,3 +499,28 @@ txt = txt.replace(old_lkm_init, new_lkm_init, 1)
 
 ksu_c.write_text(txt)
 print('All OWW211 ARMv7 5.4.134 LKM patches applied cleanly!')
+
+# 5. 诊断开关：让 patch_ro_slot 完全不动内核 text
+vp_h2 = k / 'downstream/vmap_patch.h'
+txt = vp_h2.read_text()
+if 'OWW211_DIAG_NO_RO_PATCH' not in txt:
+    head = '#ifndef __KSU_H_VMAP_PATCH\n#define __KSU_H_VMAP_PATCH\n'
+    if head in txt:
+        txt = txt.replace(head, head + '\n#define OWW211_DIAG_NO_RO_PATCH 1\n', 1)
+    else:
+        txt = '#define OWW211_DIAG_NO_RO_PATCH 1\n' + txt
+    old_null = '''	if (!slot_ptr || !new_ptr)
+		return -EINVAL;
+'''
+    new_null = '''	if (!slot_ptr || !new_ptr)
+		return -EINVAL;
+
+#ifdef OWW211_DIAG_NO_RO_PATCH
+	/* 诊断：完全不修改内核 text，验证 vmap 写页是否是随机内存破坏来源 */
+	return 0;
+#endif
+'''
+    assert old_null in txt, 'patch_ro_slot null check not found'
+    txt = txt.replace(old_null, new_null, 1)
+    vp_h2.write_text(txt)
+    print('Applied OWW211_DIAG_NO_RO_PATCH (patch_ro_slot is a no-op)')
