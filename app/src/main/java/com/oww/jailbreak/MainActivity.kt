@@ -44,6 +44,9 @@ class MainActivity : Activity() {
         // 每次启动清空日志文件，并把全局日志接到界面（实时刷，和电脑端一样）
         runCatching { java.io.File(filesDir, "jailbreak.log").writeText("") }
         JbLog.setSink { line -> runOnUiThread { appendLog(line) } }
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            runCatching { requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1) }
+        }
         refresh()
     }
 
@@ -180,6 +183,8 @@ class MainActivity : Activity() {
         }
         appendLog("引导方式：Shizuku")
         jailbreakButton.isEnabled = false
+        // 前台服务：避免 App 在越狱过程中被 lmkd 杀掉（日志会停在某一步）
+        JailbreakService.start(this)
         scope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -199,6 +204,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 appendLog("异常：" + (e.message ?: e.javaClass.simpleName))
             } finally {
+                JailbreakService.stop(this@MainActivity)
                 jailbreakButton.isEnabled = true
                 refresh()
             }

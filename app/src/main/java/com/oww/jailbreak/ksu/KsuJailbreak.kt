@@ -27,7 +27,9 @@ object KsuJailbreak {
     data class Progress(val step: Int, val total: Int, val text: String)
     data class Result(val ok: Boolean, val message: String)
 
-    private const val TAG = "KsuJailbreak"
+private const val TAG = "KsuJailbreak"
+/** DirtyFrag 载荷 app；提权成功后必须停用它，否则会重喷打崩 init。 */
+private const val DF_PKG = "com.furruka.ghost"
     private const val TOTAL = 13
 
     /** 内置资产的精确字节数，用来在设备端确认写入没有被截断。 */
@@ -137,6 +139,21 @@ object KsuJailbreak {
                     "请打开 KernelSU Manager 查看状态，或重启后重试。",
             )
         }
+
+        // ---- 11.5 停用 DF 载荷 ----
+        // DF app 的 P2Service 会复活并反复重写 t065 blk0，把 h1 钩子写坏，
+        // 实测越狱成功 1~2 分钟后整机重启。用 root 停用它（不做 pm clear，
+        // 清数据会触发包扫描，在低内存下更危险）。
+        // 早先这一步曾触发 __wake_up_common panic，但当时用的是偏移错误的 ko；
+        // 现在 ko 已打结构体补丁，重新启用验证。
+        step(11, "停用 DF 载荷")
+        val dfOff = runRoot(
+            "sleep 2; am force-stop $DF_PKG 2>/dev/null; " +
+                "pm disable-user $DF_PKG >/dev/null 2>&1; " +
+                "echo __DF__\$(pm list packages -d 2>/dev/null | grep -c $DF_PKG)",
+            60_000,
+        )
+        com.oww.jailbreak.JbLog.line("[df] " + dfOff.out.replace('\n', '|'))
 
         // ---- 12. 追加：Manager ----
         step(12, "检查 KernelSU Manager")
