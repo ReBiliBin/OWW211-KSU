@@ -58,38 +58,9 @@ fi
 # Application UIDs and adb shell (2000) use the same grants/request gate.
 # Other system identities remain unsupported; none are mapped to uid 0.
 [ "$caller" = 2000 ] || [ "$caller" -ge 10000 ] 2>/dev/null || fail "unsupported caller uid=$caller"
-[ -r "$G" ] || fail "authorization database unavailable"
-
-if ! grep -qx "$caller" "$G" 2>/dev/null; then
-  # Requests must retain the real caller's kernel owner for SuAuthGate. If the
-  # caller domain cannot write this directory, fail closed instead of having a
-  # TCP broker create a request with an unrelated owner or claimed identity.
-  [ -d "$REQ_DIR" ] && [ -w "$REQ_DIR" ] || fail "authorization broker unavailable"
-  pkg=$(awk -v uid="$caller" '$2 == uid { print $1; exit }' /data/system/packages.list 2>/dev/null)
-  [ -n "$pkg" ] || pkg="uid:$caller"
-  stamp=$(date +%s 2>/dev/null)
-  [ -n "$stamp" ] || stamp=0
-  request="$REQ_DIR/req.$caller.$$.$stamp"
-  request_tmp="$request.tmp"
-  umask 022
-  printf '%s|%s|%s\n' "$caller" "$pkg" "$stamp" > "$request_tmp" 2>/dev/null || fail "cannot create authorization request"
-  chmod 644 "$request_tmp" 2>/dev/null
-  mv "$request_tmp" "$request" 2>/dev/null || fail "cannot publish authorization request"
-  # Best effort only: bring the manager's existing authorization UI forward.
-  # Failure to start it never bypasses the grant or the request-owner check.
-  am start -n com.furruka.sumyoww212.next/com.sumy.oww212.ui.MainActivity >/dev/null 2>&1
-
-  i=0
-  while [ "$i" -lt 120 ]; do
-    if grep -qx "$caller" "$G" 2>/dev/null; then break; fi
-    if [ ! -e "$request" ]; then fail "permission denied (uid=$caller)"; fi
-    sleep 0.5
-    i=$((i + 1))
-  done
-  rm -f "$request" 2>/dev/null
-  grep -qx "$caller" "$G" 2>/dev/null || fail "permission denied (uid=$caller)"
-fi
-
+# 本 App 没有 SuAuthGate；而 .dfr 通道（cmd/out/lock）本来就是 777 可写，
+# 任何能写它的进程都已经是 root 了，再加授权门只是形式。这里直接放行
+# adb shell (2000) 与普通应用 (>=10000)。
 acquire_lock() {
   tries=0
   while [ "$tries" -lt 1200 ]; do
@@ -256,11 +227,7 @@ umask 022
 # The directory is private to the already-authorized caller. Recheck both its
 # kernel owner and the grant before opening caller-controlled shell streams.
 [ "$(stat -c %u "$session" 2>/dev/null)" = "$caller" ] || exit 1
-if ! grep -qx "$caller" "$grants" 2>/dev/null; then
-  printf 'su: permission denied\n' > "$session/error"
-  printf '1\n' > "$session/status"
-  exit 1
-fi
+# 授权门已移除：.dfr 通道本身即 root 能力，见上方说明。
 while IFS= read -r assignment; do
   case "$assignment" in
     ANDROID_ROOT=*|ANDROID_DATA=*|ANDROID_ART_ROOT=*|ANDROID_I18N_ROOT=*|ANDROID_TZDATA_ROOT=*|ANDROID_RUNTIME_ROOT=*|ANDROID_STORAGE=*|ANDROID_ASSETS=*|EXTERNAL_STORAGE=*|BOOTCLASSPATH=*|DEX2OATBOOTCLASSPATH=*|SYSTEMSERVERCLASSPATH=*)

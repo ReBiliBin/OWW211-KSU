@@ -48,6 +48,23 @@ adb install -r -g OWW-Jailbreak-0.2.0-32763.apk
 4. 成功后横幅会变绿「**已越狱 · 模块在位**」，稍等会自动打开 KernelSU；
 5. 在 KernelSU Manager 里给需要的 App 授权。
 
+## 使用 root
+
+越狱成功后，下面这条 su 走 `.dfr` 通道，**不依赖 Manager 授权**，也没有 KSU su 的崩溃问题：
+
+```bash
+adb shell /data/local/tmp/su -c 'id'
+# uid=0(root) ... context=u:r:shell:s0
+```
+
+App 里也可以直接执行：
+
+```kotlin
+Runtime.getRuntime().exec(arrayOf("/data/local/tmp/su", "-c", "id"))
+```
+
+> 系统里的 `su`（`/system/bin/su`）走的是 KernelSU 自己的 execve 钩子，某些情况下会导致重启。
+> 如果遇到，请改用上面的 `/data/local/tmp/su`；Manager 授权（给 App 长期 root）仍然可用。
 ## 退出越狱
 
 **重启手表即可**，系统完全恢复。

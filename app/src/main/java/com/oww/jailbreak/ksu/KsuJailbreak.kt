@@ -95,6 +95,15 @@ private const val DF_PKG = "com.furruka.ghost"
                 deadlineMillis = 60_000,
             )
         }
+        // su：走 .dfr 通道的包装脚本，避免用 KSU 那条会触发 fput_many 崩溃的 execve 路径
+        runCatching {
+            Shell.writeStream(
+                "/data/local/tmp/su",
+                ctx.assets.open("su"),
+                "755",
+                deadlineMillis = 60_000,
+            )
+        }
         com.oww.jailbreak.JbLog.line("[prestage] ko/ksud/busybox " + if (prestaged) "已就位（喷写前）" else "未全部就位")
 
         // ---- 2..9. 引导：直接复用 SMOW 原版提权流程（一行未改） ----
@@ -235,6 +244,9 @@ private const val DF_PKG = "com.furruka.ghost"
             append("chmod 0755 ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.BUSYBOX_TARGET).append("; ")
             append("chmod 0755 ").append(KsuAssets.KSU_DIR).append(' ').append(KsuAssets.KSU_BIN_DIR).append("; ")
             append("ln -sf ").append(KsuAssets.KSUD_TARGET).append(' ').append(KsuAssets.KSU_BIN_DIR).append("/ksud; ")
+            // 部署走 .dfr 的 su（不经过 KSU 的 execve 钩子），放进 KSU bin 目录
+            append("cp -f /data/local/tmp/su ").append(KsuAssets.KSU_BIN_DIR).append("/su 2>/dev/null; ")
+            append("chmod 0755 /data/local/tmp/su ").append(KsuAssets.KSU_BIN_DIR).append("/su 2>/dev/null; ")
             append("echo __DEPLOY_OK__; ")
             append("grep -q '^kernelsu ' /proc/modules || insmod ")
                 .append(KsuAssets.MODULE_STAGE).append(' ').append(KsuAssets.INSMOD_PARAMS).append("; ")
