@@ -34,7 +34,7 @@ private const val DF_PKG = "com.furruka.ghost"
 
     /** 内置资产的精确字节数，用来在设备端确认写入没有被截断。 */
     private val EXPECTED_SIZE = mapOf(
-        KsuAssets.MODULE to 235696L,
+        KsuAssets.MODULE to 234544L,
         KsuAssets.KSUD to 3_970_912L,
         KsuAssets.BUSYBOX to 1_282_796L,
     )
@@ -116,6 +116,12 @@ private const val DF_PKG = "com.furruka.ghost"
 
         // ---- 2..9. 引导：直接复用 SMOW 原版提权流程（一行未改） ----
         if (channelNeeded) {
+            // 上一轮/上次开机留下的 ready、pid、out 会让提权脚本误以为通道已就绪，
+            // 从而跳过喷雾。喷雾前先清掉，确保这次真的重新提权。
+            runCatching {
+                Shell.exec("rm -f /data/local/tmp/.dfr/ready /data/local/tmp/.dfr/pid " +
+                    "/data/local/tmp/.dfr/out /data/local/tmp/.dfr/cmd 2>/dev/null; echo cleaned", 10_000)
+            }
             step(2, "使用 SMOW 原版提权流程")
             val channel = Escalation.run(ctx) { p ->
                 progress(Progress(p.step.coerceIn(1, 9), TOTAL, "提权：" + p.text))

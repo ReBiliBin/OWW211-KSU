@@ -22,7 +22,7 @@ object KsuAssets {
     const val BUSYBOX = "busybox"
 
     /** 与 out/ 成品一致，用于部署前校验，防止打包时被截断。 */
-    const val MODULE_SHA256 = "6fe7e4ecadb4a20c67e079cd7ced2cc3ff2515d80c76e0f916a6ca6f08b338cf"
+    const val MODULE_SHA256 = "24753b7258131f5cce2c8fe7b981a3b38da1891a8a6eaa6ed460e927bdab0442"
     const val KSUD_SHA256 = "005a34189b29c507e508ddc72fb21cb11f5fa6f06859026052440b20eabf4247"
     const val BUSYBOX_SHA256 = "6fa270197894b4963a08fd34d5ef12d38eb37784e29b1e4fd07249b665cd30d0"
 

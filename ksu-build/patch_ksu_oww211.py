@@ -475,15 +475,16 @@ static int __init kernelsu_lkm_init(void)
 
 	ksu_late_loaded = true;
 
-	oww211_run_guarded("stop_init_rc_hook", oww211_step_stop_rc);
-	oww211_run_guarded("apply_kernelsu_rules", oww211_step_rules);
+	/*
+	 * 这些步骤都会往内核里写东西（LSM 钩子表、cred、task 链表）。
+	 * 实测只要其中任何一步执行，加载后 1~3 分钟内 binder 的 rbtree /
+	 * 等待队列就会被写坏（Oops: rb_insert_color / __wake_up_common）。
+	 * root 由 .dfr 通道的 su 提供，不依赖它们，因此全部跳过：
+	 * 模块只加载、不修改任何内核结构。
+	 */
 	oww211_run_guarded("cache_sid", oww211_step_cache_sid);
-	oww211_run_guarded("setup_ksu_cred", oww211_step_ksu_cred);
-	oww211_run_guarded("escape_to_root_forced", oww211_step_escape);
-	oww211_run_guarded("track_throne", oww211_step_throne);
 	oww211_run_guarded("on_post_fs_data", oww211_step_post_fs);
 	oww211_run_guarded("on_boot_completed", oww211_step_boot_done);
-	oww211_run_guarded("ksu_feature_apply_forced", oww211_step_features);
 
 	if (enforce_selinux && !getenforce()) {
 		pr_info("Permissive SELinux, enforcing\n");
