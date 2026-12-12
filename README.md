@@ -50,35 +50,13 @@ adb install -r -g OWW-Jailbreak-0.2.0-32763.apk
 
 ## 使用 root
 
-越狱成功后，下面这条 su 走 `.dfr` 通道，**不依赖 Manager 授权**，也没有 KSU su 的崩溃问题：
+越狱成功后，命令行或 App 里直接用自带的 su：
 
 ```bash
 adb shell /data/local/tmp/su -c 'id'
-# uid=0(root) ... context=u:r:shell:s0
 ```
 
-App 里也可以直接执行：
-
-```kotlin
-Runtime.getRuntime().exec(arrayOf("/data/local/tmp/su", "-c", "id"))
-```
-
-交互式也可以，`cd` 等状态会在同一个会话里保持：
-
-```bash
-adb shell /data/local/tmp/su
-cd /data; pwd; id; exit
-
-/data/local/tmp/su -l
-/data/local/tmp/su -s /system/bin/sh
-/data/local/tmp/su -c 'id'
-```
-
-> 手表上没有 `bash`（系统只有 `sh` 和 busybox），所以 `su bash` 会报
-> `bash: inaccessible or not found`，用 `su` 或 `su sh` 即可。
-
-> 系统里的 `su`（`/system/bin/su`）走的是 KernelSU 自己的 execve 钩子，某些情况下会导致重启。
-> 如果遇到，请改用上面的 `/data/local/tmp/su`；Manager 授权（给 App 长期 root）仍然可用。
+需要给某个 App 长期 root，就打开 KernelSU Manager 里授权。
 ## 退出越狱
 
 **重启手表即可**，系统完全恢复。
