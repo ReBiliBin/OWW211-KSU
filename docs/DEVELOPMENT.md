@@ -153,11 +153,16 @@ formal **只从 main 的已验证资产构建**，不拉上游。
 
 | 脚本 | 作用 |
 |---|---|
-| `build_ko.sh` | 下载 linux-5.4.134、写设备 `.config`、`modules_prepare` + `security/selinux/`、打 OWW211 补丁、编译、`verify_ko.py` 校验 |
+| `build_ko.sh` | 下载 linux-5.4.134、写设备 `.config`、**应用 `patch_headers.py` 结构体布局补丁**、`modules_prepare` + `security/selinux/`、打 KSU 补丁、编译、`verify_ko.py` 校验 |
 | `verify_ko.py` | 校验 vermagic / `__versions` CRC / 符号版本，不匹配则失败 |
 | `update_app_assets.sh` | 更新 ko 尺寸、`MODULE_SHA256`、`MANAGER_VERSION_CODE` |
 | `update_upstream.sh` | 用上游 Manager APK + `ksud-armv7-linux-androideabi` 更新资产 |
 | `gen-keystore.ps1` | 生成签名 keystore 并输出 Secrets |
+
+**`patch_headers.py` 不能省**：主线 5.4.134 与 OWW211 有三处结构体布局差异（`struct module` 的
+`module_kobject`、`policydb`、`task_struct` 的 WALT 偏移），不把补丁打进内核树就编模块，
+偏移会全错，加载后直接写坏内核链表（实机表现：`__wake_up_common` 页错误 panic）。
+历史教训：CI 早期版本漏了这一步，产物比验证版大 64 字节且必然崩。
 
 构建输入必须进仓库的原因：`kernelsu.ko` 的 modversions CRC 只能来自**设备内核**，
 `Module.symvers` 从设备 `vmlinux.bin` 提取，`.config` 来自设备 `/proc/config.gz`。

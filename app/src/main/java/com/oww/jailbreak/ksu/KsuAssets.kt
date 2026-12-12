@@ -23,7 +23,7 @@ object KsuAssets {
     const val MANAGER = "manager.apk"
 
     /** 与 out/ 成品一致，用于部署前校验，防止打包时被截断。 */
-    const val MODULE_SHA256 = "2e0fc061c2064019f12441ffb1229a5dbb7def76abccb5f5a6f91e2e860b42b6"
+    const val MODULE_SHA256 = "053d825b3b26b459fee2e49965ee7aaceb489fe4ec771c2588ba3537d0abf9ca"
     const val KSUD_SHA256 = "005a34189b29c507e508ddc72fb21cb11f5fa6f06859026052440b20eabf4247"
     const val BUSYBOX_SHA256 = "6fa270197894b4963a08fd34d5ef12d38eb37784e29b1e4fd07249b665cd30d0"
 

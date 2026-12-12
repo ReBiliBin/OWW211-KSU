@@ -38,6 +38,12 @@ sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-perf-00522-gb29f81177a79
 sed -i 's/^CONFIG_LOCALVERSION_AUTO=y/# CONFIG_LOCALVERSION_AUTO is not set/' .config
 sed -i 's/^CONFIG_MODULE_SIG_ALL=y/# CONFIG_MODULE_SIG_ALL is not set/' .config
 
+# 关键：主线 5.4.134 与 OWW211 有 3 处结构体布局差异（module / policydb /
+# task_struct WALT），必须先把这些补丁打进内核树，否则编出来的模块偏移全错，
+# 加载后写坏内核链表（实机表现：__wake_up_common 页错误 panic）。
+echo "==> 应用 OWW211 结构体布局补丁"
+KERNEL_DIR="$KERNEL" python3 "$BUILD/patch_headers.py"
+
 KMAKE=(make -j"$(nproc)" ARCH=arm
         HOSTCC=clang CC=clang LD=ld.lld AR=llvm-ar NM=llvm-nm
         OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip
