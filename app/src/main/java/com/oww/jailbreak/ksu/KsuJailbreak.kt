@@ -64,7 +64,17 @@ private const val DF_PKG = "com.furruka.ghost"
         // 上一轮喷写成功但后续步骤失败时，r.sh 仍在跑：必须复用它。
         // 重新喷写会打到已经在页缓存里的 h1 钩子（_sumy_escalate.sh 会拒绝并要求重启）。
         // 先看 ready 文件（瞬时），没有再探活；避免开跑前白等一次 20 秒的 relay 超时。
-        val channelAlive = RootBridge.channelReady() || KsuChannel.alive(6_000)
+        // 只信「真跑一条命令」的结果：ready/pid 可能是上次开机留下的，
+        // pid 还可能被复用，靠文件判断会跳过喷雾、把命令发给死通道。
+        runCatching {
+            Shell.exec(
+                "rm -f /data/local/tmp/.dfr/ready /data/local/tmp/.dfr/pid " +
+                    "/data/local/tmp/.dfr/out /data/local/tmp/.dfr/cmd 2>/dev/null; echo 1",
+                10_000,
+            )
+        }
+        KsuChannel.invalidate()
+        val channelAlive = probeRoot(6_000)
         val channelNeeded = status?.moduleLoaded != true && !channelAlive
 
         // ---- Manager 不再打包进 APK ----
@@ -366,6 +376,18 @@ private const val DF_PKG = "com.furruka.ghost"
      * 喷写之前安装 Manager：此时内存充裕。
      * 只用 uid2000 shell（不需要 root 通道），写 13MB 后直接 pm install。
      */
+    /**
+     * 真实探活：走 .dfr 执行一条命令，只有拿到 uid0 才算通道可用。
+     *
+     * 不看 ready 文件、不看 pid，避免上次开机的残留造成误判。
+     */
+    private suspend fun probeRoot(timeoutMs: Int): Boolean {
+        val r = runCatching {
+            RootBridge.execRoot("echo __PING__\$(id -u)", timeoutMs)
+        }.getOrNull() ?: return false
+        return r.out.contains("__PING__0")
+    }
+
     private fun ensureManagerEarly(ctx: Context): Boolean = managerReady(ctx)
 
     /**
