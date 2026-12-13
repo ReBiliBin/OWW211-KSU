@@ -61,7 +61,8 @@ adb install -r -g OWW-Jailbreak-0.2.0-32763.apk
 adb shell /data/local/tmp/su -c 'id'
 ```
 
-需要给某个 App 长期 root，就打开 KernelSU Manager 里授权。
+> 内核模块现在只负责「加载」，**不再修改任何内核结构**（详见开发文档里的稳定性说明），
+> 所以授权走这条 su，而不是 Manager 里的开关。
 ## 退出越狱
 
 **重启手表即可**，系统完全恢复。

@@ -94,6 +94,21 @@ echo <base64> | base64 -d > $D/cmd.app; mv $D/cmd.app $D/cmd
 
 过期锁清理是必需的：App 被 lmkd 杀掉时锁目录会残留，否则后续 relay 永远卡住。
 
+## 稳定性：为什么模块现在"什么都不做"
+
+历史崩溃全部收敛到两次内核内存破坏，都来自 KSU 自己改内核：
+
+1. `patch_ro_slot` 在 ARM32 + `STRICT_KERNEL_RWX` 下用 vmap 改内核 text，映射到了错误的
+   物理页，随机把别的函数指令写坏。pstore 表现为：
+   `Oops - undefined instruction` / `PC is at binder_dec_node_nilocked` /
+   `rb_insert_color` / `__wake_up_common` —— 位置随机，本质是代码页被改写。
+   → 现在 `patch_ro_slot` 是空实现，**一字节内核 text 都不动**。
+2. 初始化里改写 LSM 钩子表 / cred / 任务链表的步骤，同样会踩坏 binder 的 rbtree。
+   → 这些步骤已跳过，模块只加载 + 注册 fs-data 钩子。
+
+因此 root 由 `.dfr` 通道里的 `su` 提供（`/data/local/tmp/su`），不依赖 LSM 钩子。
+实测：模块加载后连续运行 15 分钟以上稳定，`su -c id` 返回 uid=0。
+
 ## 已知不稳定（重要）
 
 实机 pstore 抓到过三类崩溃：
