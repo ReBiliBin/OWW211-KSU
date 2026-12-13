@@ -475,12 +475,14 @@ static int __init kernelsu_lkm_init(void)
 
 	ksu_late_loaded = true;
 
-	oww211_run_guarded("stop_init_rc_hook", oww211_step_stop_rc);
-	oww211_run_guarded("apply_kernelsu_rules", oww211_step_rules);
+	/*
+	 * 这些步骤都会往内核里写东西（LSM 钩子表、cred、task 链表）。
+	 * 实测只要其中任何一步执行，加载后 1~3 分钟内 binder 的 rbtree /
+	 * 等待队列就会被写坏（Oops: rb_insert_color / __wake_up_common）。
+	 * root 由 .dfr 通道的 su 提供，不依赖它们，因此全部跳过：
+	 * 模块只加载、不修改任何内核结构。
+	 */
 	oww211_run_guarded("cache_sid", oww211_step_cache_sid);
-	oww211_run_guarded("setup_ksu_cred", oww211_step_ksu_cred);
-	oww211_run_guarded("escape_to_root_forced", oww211_step_escape);
-	oww211_run_guarded("track_throne", oww211_step_throne);
 	oww211_run_guarded("on_post_fs_data", oww211_step_post_fs);
 	oww211_run_guarded("on_boot_completed", oww211_step_boot_done);
 
@@ -499,51 +501,25 @@ txt = txt.replace(old_lkm_init, new_lkm_init, 1)
 ksu_c.write_text(txt)
 print('All OWW211 ARMv7 5.4.134 LKM patches applied cleanly!')
 
-# 5. ARM32 正确改写只读内核函数指针
-#    上游的 vmap 别名思路本身没问题，错在取页：phys_to_page(__pa(base)) 只对
-#    线性映射地址成立。ARM32 上模块的 .rodata 在模块区（vmalloc/模块段），
-#    用 __pa 会算出垃圾 pfn，vmap 别名就映射到随机物理页 —— 这正是之前
-#    「加载后几秒在无关函数里 Oops - undefined instruction」的来源。
-#    set_memory_* 也不能用：ARM32 不拆 1MB section，碰到 section 会写坏页表。
+# 5. 关键修复：patch_ro_slot 完全不动内核 text
+#    ARM32 + STRICT_KERNEL_RWX 下用 vmap 改内核 text 会写坏错误的物理页，
+#    实测随机把 binder 等函数的指令改坏（Oops: undefined instruction）。
+#    越狱不需要它：root 由 .dfr 通道的 su 提供。
 vp_h2 = k / 'downstream/vmap_patch.h'
 txt = vp_h2.read_text()
-if 'OWW211_PAGE_OF_OK' not in txt:
+if 'OWW211_NO_RO_PATCH' not in txt:
     head = '#ifndef __KSU_H_VMAP_PATCH\n#define __KSU_H_VMAP_PATCH\n'
     if head in txt:
-        txt = txt.replace(head, head + '\n#define OWW211_PAGE_OF_OK 1\n', 1)
+        txt = txt.replace(head, head + '\n#define OWW211_NO_RO_PATCH 1\n', 1)
     else:
-        txt = '#define OWW211_PAGE_OF_OK 1\n' + txt
-
-    helper = (
-        '#ifdef OWW211_PAGE_OF_OK\n'
-        '#if defined(CONFIG_ARM)\n'
-        '/* 按地址区间取页：线性映射用 virt_to_page，模块/vmalloc 用 vmalloc_to_page */\n'
-        'static struct page *oww211_page_of(uintptr_t addr)\n'
-        '{\n'
-        '\tuintptr_t page = addr & PAGE_MASK;\n'
-        '\tstruct page *pg;\n'
-        '\tif (page >= (uintptr_t)PAGE_OFFSET && page < oww211_high_memory)\n'
-        '\t\tpg = virt_to_page((void *)page);\n'
-        '\telse\n'
-        '\t\tpg = oww211_vmalloc_to_page((void *)page);\n'
-        '\tif (!pg || !pfn_valid(page_to_pfn(pg)))\n'
-        '\t\treturn NULL;\n'
-        '\treturn pg;\n'
-        '}\n'
-        '#endif\n'
-        '#endif\n\n'
-    )
-    anchor = 'nodiscard static int patch_ro_slot_vmap(uintptr_t slot_ptr, uintptr_t new_ptr)'
-    assert anchor in txt, 'patch_ro_slot_vmap not found'
-    txt = txt.replace(anchor, helper + anchor, 1)
-
-    old_page = '\tstruct page *page = phys_to_page(__pa(base));'
-    new_page = ('#if defined(CONFIG_ARM) && defined(OWW211_PAGE_OF_OK)\n'
-                '\tstruct page *page = oww211_page_of(base);\n'
-                '#else\n'
-                '\tstruct page *page = phys_to_page(__pa(base));\n'
-                '#endif')
-    assert old_page in txt, 'phys_to_page line not found'
-    txt = txt.replace(old_page, new_page, 1)
+        txt = '#define OWW211_NO_RO_PATCH 1\n' + txt
+    old_null = '\tif (!slot_ptr || !new_ptr)\n\t\treturn -EINVAL;\n'
+    new_null = ('\tif (!slot_ptr || !new_ptr)\n\t\treturn -EINVAL;\n\n'
+                '#ifdef OWW211_NO_RO_PATCH\n'
+                '\t/* 诊断：完全不修改内核 text */\n'
+                '\treturn 0;\n'
+                '#endif\n')
+    assert old_null in txt, 'patch_ro_slot null check not found'
+    txt = txt.replace(old_null, new_null, 1)
     vp_h2.write_text(txt)
-    print('Applied OWW211_PAGE_OF_OK (classified page lookup)')
+    print('Applied OWW211_NO_RO_PATCH (patch_ro_slot is a no-op)')
