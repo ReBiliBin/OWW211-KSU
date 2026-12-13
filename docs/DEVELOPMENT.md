@@ -94,31 +94,36 @@ echo <base64> | base64 -d > $D/cmd.app; mv $D/cmd.app $D/cmd
 
 过期锁清理是必需的：App 被 lmkd 杀掉时锁目录会残留，否则后续 relay 永远卡住。
 
-## 稳定性：ARM32 只读内核 text 的改法
+## 稳定性：只保留装钩子这一步
 
-功能版 KSU 需要在初始化时把 LSM 钩子指针、`sys_call_table`、部分
-`const struct file_operations` 改成自己的函数。这些都在只读映射里，历史上踩了两个坑：
+功能版 KSU 的初始化原来会依次执行：装 LSM 钩子 → 缓存 SID → 写 cred 模板 →
+提权到 root → 记任务链表 → 应用特性。**逐个开启后定位到**：只有第一步是安全的，
+后面任何一步启用，都会在几十秒内把内核堆写坏：
 
-1. **`patch_ro_slot_vmap` 用 `phys_to_page(__pa(base))` 取页**。
-   `__pa()` 只对线性映射地址成立；ARM32 上模块的 `.rodata` 位于模块/vmalloc 区，
-   `__pa()` 会算出垃圾 pfn，`vmap()` 于是把别名映射到**随机物理页**，几秒后内核在
-   完全无关的函数里崩（`Oops - undefined instruction`，命中过 binder、kgsl、rbtree）。
-   → 修复：先按地址区间分类——线性映射用 `virt_to_page()`，模块/vmalloc 用
-   `vmalloc_to_page()`，并用 `pfn_valid()` 兜底（见 `ksu-build/patch_ksu_oww211.py`）。
-2. **`set_memory_rw()` 不能用于内核 text**：ARM32 的 `set_memory_*` 不会拆分 1MB
-   section，碰到 section 会直接写坏页表，insmod 当场崩。
+- `Oops - undefined instruction`（`binder_dec_node_nilocked` / `rb_insert_color`）
+- 或 `System is deadlocked on memory`（堆被写坏后的连锁反应）
 
-改对之后 KSU 功能完整：
+原因是 `setup_ksu_cred` / `escape_to_root` / `track_throne` 要按我们打过补丁的
+`task_struct`、`cred` 偏移去写内核结构，偏移只要有一点偏差就会踩坏别的对象。
+
+现在模块初始化只做：`apply_kernelsu_rules`（装 LSM 钩子）。这样 KSU 的核心功能
+全部可用，且不写任何任务/凭据结构：
 
 ```
-su -c id            -> uid=0, u:r=ksu:s0
-ksud debug version  -> Kernel Version: 32763
-ksud module list    -> []
+su -c id             -> uid=0, u:r=ksu:s0
+ksud debug version   -> Kernel Version: 32763
+ksud module list     -> []
 ```
 
-另一个独立问题是内存：功能版初始化要复制 SELinux policy、建钩子表，
-不腾内存会出现 `System is deadlocked on memory`。所以 App 和 `ksu_load.sh`
-都会在 insmod 前杀 Shizuku（约 61MB）、清后台、丢页缓存、压碎片。
+实测：加载后连续运行 50 分钟以上无重启。
+
+另外两点：
+
+- 只读槽位改写（LSM 钩子指针、`sys_call_table`）用 vmap 别名，取页前先按地址区间
+  分类（线性映射 `virt_to_page`，模块/vmalloc `vmalloc_to_page`），写之前还会整页
+  比对，不一致就拒绝写入并打日志 `OWW211: vmap alias mismatch`，绝不静默写坏内存。
+- `set_memory_rw` 不能用于内核 text：ARM32 的 `set_memory_*` 不拆 1MB section，
+  碰到 section 会写坏页表，insmod 当场崩。
 
 ## 已知不稳定（重要）
 
