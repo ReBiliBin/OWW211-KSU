@@ -18,6 +18,18 @@ cp -f /data/local/tmp/busybox /data/adb/ksu/bin/busybox
 chmod 0755 /data/adb /data/adb/ksu /data/adb/ksu/bin /data/adb/ksud /data/adb/ksu/bin/busybox
 say "deploy_ok rc=$?"
 
+# ---- 加载前腾内存 ----
+# 功能版 KernelSU 初始化要复制 SELinux policy、建钩子表，需要一大块连续内存。
+# 实测不腾内存时会出现 "System is deadlocked on memory"；腾完（Shizuku 61MB +
+# 后台进程 + 页缓存）后加载稳定。r.sh 由载荷拉起，不受影响。
+killall -q shizuku_server libshizuku.so 2>/dev/null
+am kill-all 2>/dev/null
+sleep 1
+sync
+echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
+echo 1 > /proc/sys/vm/compact_memory 2>/dev/null
+say "free_before_insmod=$(grep MemAvailable /proc/meminfo 2>/dev/null)"
+
 # ---- 5/6 加载内核模块（与电脑端一致，参数也一致）----
 if grep -q '^kernelsu ' /proc/modules 2>/dev/null; then
   say "already_loaded"

@@ -34,7 +34,7 @@ private const val DF_PKG = "com.furruka.ghost"
 
     /** 内置资产的精确字节数，用来在设备端确认写入没有被截断。 */
     private val EXPECTED_SIZE = mapOf(
-        KsuAssets.MODULE to 234544L,
+        KsuAssets.MODULE to 236888L,
         KsuAssets.KSUD to 3_970_912L,
         KsuAssets.BUSYBOX to 1_282_796L,
     )
@@ -151,6 +151,7 @@ private const val DF_PKG = "com.furruka.ghost"
         // 电脑端 load_kernelsu.sh 是 [4/6] 部署用户态 → [5/6] insmod；
         // 我们之前改成"先 insmod 后部署"，实测 insmod 返回 0 后设备仍会重启。
         // 文件已在喷写前预置好，这里一条 relay 内完成 cp/chmod + insmod。
+        freeMemoryBeforeLoad()
         step(10, "部署并加载 KernelSU")
         val deployOut = if (prestaged || stageModule(ctx)) deployAndLoad() else ""
         val loaded = status?.moduleLoaded == true || deployOut.contains("__MOD__1")
@@ -266,6 +267,27 @@ private const val DF_PKG = "com.furruka.ghost"
      * 这里把这段原样做成设备端脚本 /data/local/tmp/ksu_load.sh，交给 root 通道
      * (r.sh) 执行，App 只轮询它的日志文件。
      */
+    /**
+     * 喷雾完成、部署之前先腾内存。
+     *
+     * 设备只有 860MB；功能版 KernelSU 初始化要复制 SELinux policy、建钩子表，
+     * 不腾内存就会 "System is deadlocked on memory"。此时 Shizuku 已经没用了
+     * （部署走 .dfr 文件通道），连同后台进程一起清掉。
+     */
+    private suspend fun freeMemoryBeforeLoad() {
+        val r = runCatching {
+            submitDfr(
+                "killall -q shizuku_server libshizuku.so 2>/dev/null; " +
+                    "am kill-all 2>/dev/null; sleep 1; sync; " +
+                    "echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; " +
+                    "echo 1 > /proc/sys/vm/compact_memory 2>/dev/null; " +
+                    "echo __FREED__\$(grep MemAvailable /proc/meminfo)",
+            )
+        }.getOrDefault(false)
+        com.oww.jailbreak.JbLog.line("[mem] 预清理已提交=" + r)
+        kotlinx.coroutines.delay(2_500)
+    }
+
     private suspend fun deployAndLoad(): String {
         val token = "tok" + System.currentTimeMillis().toString(36)
         // 清掉上一次的日志，避免把旧的 __DONE__ 当成本次结果
