@@ -6,6 +6,10 @@ on:
     branches: [main]
     paths:
       - 'app/**'
+      - 'phone/**'
+      - 'libadb/**'
+      - 'ksu-build/**'
+      - 'settings.gradle.kts'
       - '*.gradle.kts'
       - 'gradle/**'
       - 'gradlew*'
@@ -13,6 +17,10 @@ on:
   pull_request:
     paths:
       - 'app/**'
+      - 'phone/**'
+      - 'libadb/**'
+      - 'ksu-build/**'
+      - 'settings.gradle.kts'
       - '*.gradle.kts'
       - 'gradle/**'
       - 'gradlew*'
