@@ -94,20 +94,31 @@ echo <base64> | base64 -d > $D/cmd.app; mv $D/cmd.app $D/cmd
 
 过期锁清理是必需的：App 被 lmkd 杀掉时锁目录会残留，否则后续 relay 永远卡住。
 
-## 稳定性：为什么模块现在"什么都不做"
+## 稳定性：ARM32 只读内核 text 的改法
 
-历史崩溃全部收敛到两次内核内存破坏，都来自 KSU 自己改内核：
+功能版 KSU 需要在初始化时把 LSM 钩子指针、`sys_call_table`、部分
+`const struct file_operations` 改成自己的函数。这些都在只读映射里，历史上踩了两个坑：
 
-1. `patch_ro_slot` 在 ARM32 + `STRICT_KERNEL_RWX` 下用 vmap 改内核 text，映射到了错误的
-   物理页，随机把别的函数指令写坏。pstore 表现为：
-   `Oops - undefined instruction` / `PC is at binder_dec_node_nilocked` /
-   `rb_insert_color` / `__wake_up_common` —— 位置随机，本质是代码页被改写。
-   → 现在 `patch_ro_slot` 是空实现，**一字节内核 text 都不动**。
-2. 初始化里改写 LSM 钩子表 / cred / 任务链表的步骤，同样会踩坏 binder 的 rbtree。
-   → 这些步骤已跳过，模块只加载 + 注册 fs-data 钩子。
+1. **`patch_ro_slot_vmap` 用 `phys_to_page(__pa(base))` 取页**。
+   `__pa()` 只对线性映射地址成立；ARM32 上模块的 `.rodata` 位于模块/vmalloc 区，
+   `__pa()` 会算出垃圾 pfn，`vmap()` 于是把别名映射到**随机物理页**，几秒后内核在
+   完全无关的函数里崩（`Oops - undefined instruction`，命中过 binder、kgsl、rbtree）。
+   → 修复：先按地址区间分类——线性映射用 `virt_to_page()`，模块/vmalloc 用
+   `vmalloc_to_page()`，并用 `pfn_valid()` 兜底（见 `ksu-build/patch_ksu_oww211.py`）。
+2. **`set_memory_rw()` 不能用于内核 text**：ARM32 的 `set_memory_*` 不会拆分 1MB
+   section，碰到 section 会直接写坏页表，insmod 当场崩。
 
-因此 root 由 `.dfr` 通道里的 `su` 提供（`/data/local/tmp/su`），不依赖 LSM 钩子。
-实测：模块加载后连续运行 15 分钟以上稳定，`su -c id` 返回 uid=0。
+改对之后 KSU 功能完整：
+
+```
+su -c id            -> uid=0, u:r=ksu:s0
+ksud debug version  -> Kernel Version: 32763
+ksud module list    -> []
+```
+
+另一个独立问题是内存：功能版初始化要复制 SELinux policy、建钩子表，
+不腾内存会出现 `System is deadlocked on memory`。所以 App 和 `ksu_load.sh`
+都会在 insmod 前杀 Shizuku（约 61MB）、清后台、丢页缓存、压碎片。
 
 ## 已知不稳定（重要）
 

@@ -61,8 +61,7 @@ adb install -r -g OWW-Jailbreak-0.2.0-32763.apk
 adb shell /data/local/tmp/su -c 'id'
 ```
 
-> 内核模块现在只负责「加载」，**不再修改任何内核结构**（详见开发文档里的稳定性说明），
-> 所以授权走这条 su，而不是 Manager 里的开关。
+也可以直接用 Manager 授权（KSU 自己的 `su` 已可用，`su -c id` 会得到 `u:r:ksu:s0`）。
 ## 退出越狱
 
 **重启手表即可**，系统完全恢复。
