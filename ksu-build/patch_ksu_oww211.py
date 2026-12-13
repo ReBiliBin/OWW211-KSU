@@ -496,6 +496,33 @@ static int __init kernelsu_lkm_init(void)
 assert old_lkm_init in txt, 'kernelsu_lkm_init not found'
 txt = txt.replace(old_lkm_init, new_lkm_init, 1)
 
+# 4b. escape_to_root：不再手写 cred 字段，改用内核 API 造 root 凭据
+ap_c = k / 'policy/app_profile.c'
+apt = ap_c.read_text()
+if 'OWW211_ESCAPE_BY_API' not in apt:
+    old_body_start = 'static int escape_to_root(bool is_forced)\n{'
+    i = apt.find(old_body_start)
+    assert i >= 0, 'escape_to_root not found'
+    j = apt.find('\n}\n', i)
+    assert j > i, 'escape_to_root body end not found'
+    new_body = ('static int escape_to_root(bool is_forced)\n{\n'
+                '\t/* OWW211_ESCAPE_BY_API: 用 prepare_kernel_cred + commit_creds，\n'
+                '\t * 不依赖 struct cred 的字段偏移（手写偏移会写坏内核堆）。 */\n'
+                '\tstruct cred *new_cred;\n'
+                '\t(void)is_forced;\n'
+                '\tif (!prepare_kernel_cred || !commit_creds)\n'
+                '\t\treturn -ENOSYS;\n'
+                '\tnew_cred = prepare_kernel_cred(NULL);\n'
+                '\tif (!new_cred)\n'
+                '\t\treturn -ENOMEM;\n'
+                '\tcommit_creds(new_cred);\n'
+                '\treturn 0;')
+    apt = apt[:i] + new_body + apt[j:]
+    ap_c.write_text(apt)
+    print('Applied OWW211_ESCAPE_BY_API')
+
+    print('Applied OWW211_ESCAPE_BY_API')
+
 ksu_c.write_text(txt)
 print('All OWW211 ARMv7 5.4.134 LKM patches applied cleanly!')
 
