@@ -475,12 +475,12 @@ static int __init kernelsu_lkm_init(void)
 
 	ksu_late_loaded = true;
 
-	oww211_run_guarded("stop_init_rc_hook", oww211_step_stop_rc);
+	/*
+	 * 只装钩子 + 应用特性。setup_ksu_cred / escape_to_root / track_throne
+	 * 会按我们打过补丁的 task_struct 偏移去写凭据和任务链表，实测它们一开，
+	 * 几十秒内 binder 的 rbtree 就会被写坏（rb_insert_color 空指针）。
+	 */
 	oww211_run_guarded("apply_kernelsu_rules", oww211_step_rules);
-	oww211_run_guarded("cache_sid", oww211_step_cache_sid);
-	oww211_run_guarded("setup_ksu_cred", oww211_step_ksu_cred);
-	oww211_run_guarded("escape_to_root_forced", oww211_step_escape);
-	oww211_run_guarded("track_throne", oww211_step_throne);
 	oww211_run_guarded("on_post_fs_data", oww211_step_post_fs);
 	oww211_run_guarded("on_boot_completed", oww211_step_boot_done);
 
@@ -547,3 +547,22 @@ if 'OWW211_PAGE_OF_OK' not in txt:
     txt = txt.replace(old_page, new_page, 1)
     vp_h2.write_text(txt)
     print('Applied OWW211_PAGE_OF_OK (classified page lookup)')
+
+# 5b. 页身份校验：vmap 出来的别名必须和原页内容一致，否则拒绝写入。
+#     这样即使取页逻辑再出错，也只是钩子没装上，不会静默写坏内核内存。
+txt = vp_h2.read_text()
+if 'OWW211_GUARD_OK' not in txt:
+    txt = txt.replace('#define OWW211_PAGE_OF_OK 1',
+                      '#define OWW211_PAGE_OF_OK 1\n#define OWW211_GUARD_OK 1', 1)
+    old_slot = '\tvoid **target_slot = (void **)((uintptr_t)writable_addr + offset);'
+    new_slot = ('\tif (memcmp(writable_addr, (const void *)base, 64) != 0) {\n'
+                '\t\tpr_err("OWW211: vmap alias mismatch slot=0x%lx page=0x%lx, skip\\n",\n'
+                '\t\t       (unsigned long)slot_ptr, (unsigned long)base);\n'
+                '\t\tvunmap(writable_addr);\n'
+                '\t\treturn -EFAULT;\n'
+                '\t}\n\n'
+                + old_slot)
+    assert old_slot in txt, 'target_slot anchor not found'
+    txt = txt.replace(old_slot, new_slot, 1)
+    vp_h2.write_text(txt)
+    print('Applied OWW211_GUARD_OK (page identity guard)')
