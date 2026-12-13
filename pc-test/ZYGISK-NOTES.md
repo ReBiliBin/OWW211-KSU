@@ -1,0 +1,87 @@
+# Zygisk on OWW211 — 实验记录（2026-12-14 夜）
+
+目标：在手表上跑通任意开源 Zygisk 实现（优先 ReZygisk，AGPL-3.0）。
+
+## 结论（先说结果）
+
+**结构性不可能，不是代码问题。**
+
+Zygisk 的注入必须发生在 **zygote 启动的那一刻**。在这台设备上：
+
+| 尝试 | 结果 |
+|---|---|
+| `stop` / `start`（init 命令） | `Unable to stop service 'zygote'`（被 init 拒绝） |
+| `setprop ctl.stop zygote` + 稍后 `start` | zygote 被杀 → init 判定启动失败 → **整机重启** |
+| `setprop ctl.stop zygote` + **立即** `start`（无间隔） | 同上，仍然重启 |
+| `zygisk-ptrace32 trace <zygote_pid> --restart` | 杀掉 zygote 后不再复活 → 重启 |
+| `ksud soft-reboot`（保持内核） | 能成功一次（Zygisk Next 的 daemon 起来了），之后仍然重启 |
+
+原因：**Android init 有启动失败检测**——zygote/system_server 意外死亡就 `reboot()`。
+而我们没有解锁 bootloader，KSU 只能开机后 `insmod`，**永远赶不上 zygote 启动**。
+
+## 但这轮把路铺好了
+
+### ReZygisk 在 ARM32 上编译成功
+
+产物（armv7a, API 30）：
+
+```
+bin/armeabi-v7a/zygiskd          38,720 B
+lib/armeabi-v7a/libzygisk.so     79,208 B
+lib/armeabi-v7a/libzygisk_ptrace.so  61,732 B
+```
+
+`zygisk-ptrace32` = `libzygisk_ptrace.so` 改名，是 ptrace 注入器。
+
+### 构建踩的坑（下次直接照做）
+
+1. **NDK**：ReZygisk 的 `common.mk` 硬编码 `linux-x86_64` 工具链 → Windows 版 NDK 不够用，
+   要在 WSL 里用 Linux 版 NDK（r27c）。
+2. **zip 里的符号链接**：用 Python `zipfile` 解压 NDK 会把 `clang -> clang-18` 变成普通文件
+   （内容就是 "clang-18"）。修法见 `_work/fix_ndk_symlinks.py`：扫描 bin/ 里 <64 字节、
+   内容像文件名的普通文件，重建为符号链接。
+3. **子模块**：`loader/src/external/{plti,csoloader}` 是 submodule，浅克隆不会拉。
+   WSL 里 git 连 GitHub 会 TLS 中断，改用 Windows 端 clone 再拷进 WSL。
+4. **CRLF**：Git for Windows 的 clone 带 CRLF，拷进 WSL 后要 `sed -i 's/\r$//'`，
+   否则 Makefile/脚本会出怪问题。
+5. **签名**：`scripts/sign.py` 需要 Python `cryptography`（WSL 没 pip）→ 把 Makefile 里
+   `sign.py` 那行改成 `|| true`，跳过签名。
+6. **校验文件**：KSU 的模块安装器会校验每个文件的 `<name>.sha256`。
+   跳过签名后要自己补：对 zip 里每个文件算 sha256 写成 `<name>.sha256`（纯 hash，一行）。
+7. **machikado.arm**：Android 12+ 才需要的预编译组件，源码里没有。
+   Android 11 设备可以直接从 `customize.sh` 里删掉那 4 行 `extract 'machikado.*'`。
+8. **`zip` 命令**：WSL 没装 zip，Makefile 里那条要换成 python 打包（或 apt install zip）。
+
+### 装上去之后是能跑的
+
+```
+/data/adb/modules/rezygisk/          ← ksud module install 成功
+10975  1  zygisk-ptrace32   S        ← monitor 守护进程
+/data/adb/rezygisk/init_monitor      ← 控制 socket
+```
+
+`ksud post-fs-data` 会执行它的 `post-fs-data.sh`，monitor 就位，等待**新的 zygote**。
+问题只在于：这台设备上造不出"新的 zygote"而不重启整机。
+
+## 如果以后想真正跑通 Zygisk
+
+只有一条路：**让 KSU 在开机时就存在**。
+
+```
+解锁 bootloader
+  → 刷入带 KSU 的 boot（或用 ksuinit 的 LKM 方案）
+  → post-fs-data 在 zygote 之前跑
+  → Zygisk 正常注入
+```
+
+解锁的唯一已知路线是 keymaster TA 那条（见 `OWW251` 工具包的分析）：
+改 RPMB 里的设备状态骗过 verifiedboot。但需要 OWW211 的签名 firehose loader +
+keymaster 分区回读，目前都没有。
+
+## 相关文件
+
+- 构建脚本：`_work/build_rezygisk5.sh`（含签名/zip 绕过）
+- NDK 修复：`_work/fix_ndk_symlinks.py`
+- 打包补校验：`_work/patch_nomachikado2.py`
+- 模块 zip：`_work/ReZygisk-v0.1.0-nomachikado.zip`
+- 测试脚本：`_work/rz_*.sh`
