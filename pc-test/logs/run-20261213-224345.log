@@ -1,0 +1,20 @@
+﻿[22:43:45] === OWW211 PC 测试台 ===
+[22:43:45] repo : G:\source\oww211-kernelsu\OWW211-KSU
+[22:43:45] log  : G:\source\oww211-kernelsu\OWW211-KSU\pc-test\logs\run-20261213-224345.log
+[22:43:45] 设备: OWW211
+[22:43:45] 当前 uptime: 1555.30 s
+[22:43:45] -- [1/6] 推送资产 --
+[22:43:49] blocks: 36 个
+[22:43:50] 资产就位
+[22:43:50] -- [2/6] 喷雾提权（uid2000 -> uid0 通道）--
+[22:44:12] SUM sumyd started
+SUM DF force-stopped
+SUM end ready=YES enf=Permissive up=1581.83
+[22:44:12] ready: === DFR root channel === | uid=0 | ctx=u:r:toolbox:s0 | pid=5762 | uptime=1579.93 4459.52
+[22:44:12] -- [3/6] 腾内存并加载内核模块 --
+[22:44:12] 加载前: MemAvailable:     316888 kB
+[22:44:15] FREE=MemAvailable: 310824 kB
+insmod_rc=True
+1
+--- rc=0 ---
+[22:44:15] FAIL: insmod 失败

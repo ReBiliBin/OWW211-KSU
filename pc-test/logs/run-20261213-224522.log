@@ -1,0 +1,35 @@
+﻿[22:45:22] === OWW211 PC 测试台 ===
+[22:45:22] repo : G:\source\oww211-kernelsu\OWW211-KSU
+[22:45:22] log  : G:\source\oww211-kernelsu\OWW211-KSU\pc-test\logs\run-20261213-224522.log
+[22:45:23] 设备: OWW211
+[22:45:23] -- 重启手表 --
+[22:45:57] 重启完成，等待 45s 让系统稳定
+[22:46:42] 当前 uptime: 70.64 s
+[22:46:42] -- [1/6] 推送资产 --
+[22:46:46] blocks: 36 个
+[22:46:46] 资产就位
+[22:46:46] -- [2/6] 喷雾提权（uid2000 -> uid0 通道）--
+[22:47:13] SUM sumyd started
+SUM DF force-stopped
+SUM end ready=YES enf=Permissive up=101.59
+[22:47:13] ready: === DFR root channel === | uid=0 | ctx=u:r:toolbox:s0 | pid=5439 | uptime=99.69 87.94
+[22:47:13] -- [3/6] 腾内存并加载内核模块 --
+[22:47:13] 加载前: MemAvailable:     296832 kB
+[22:47:17] FREE=MemAvailable: 289188 kB
+insmod_rc=0
+1
+--- rc=0 ---
+[22:47:17] -- [4/6] 功能验证 --
+[22:47:17]   module   1
+[22:47:17]   selinux  Permissive
+[22:47:17]   su       uid=0(root) gid=0(root) groups=0(root) context=u:r:ksu:s0
+[22:47:18]   cap      CapEff:	0000003fffffffff
+[22:47:18]   ksud     /system/bin/sh: /data/adb/ksud: inaccessible or not found Kernel Version: 32763
+[22:47:18]   modules  [   {     "update": "false",
+[22:47:18] -- 采样 120 秒 --
+[22:47:18] 107.01 94.23 | 1 | MemAvailable:     287200 kB
+[22:47:49] 137.27 178.71 | 1 | MemAvailable:     304152 kB
+[22:48:19] 167.55 267.49 | 1 | MemAvailable:     301660 kB
+[22:48:49] 197.78 355.80 | 1 | MemAvailable:     301572 kB
+[22:49:19] 采样 4 次
+[22:49:19] === 完成，日志: G:\source\oww211-kernelsu\OWW211-KSU\pc-test\logs\run-20261213-224522.log ===
