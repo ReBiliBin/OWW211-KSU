@@ -85,3 +85,30 @@ keymaster 分区回读，目前都没有。
 - 打包补校验：`_work/patch_nomachikado2.py`
 - 模块 zip：`_work/ReZygisk-v0.1.0-nomachikado.zip`
 - 测试脚本：`_work/rz_*.sh`
+
+## 补充：userspace reboot 也试过了（用户指出的标准做法）
+
+别的设备越狱后是跑一次 **soft reboot / userspace reboot** 来激活模块——这个思路是对的，
+而且这台设备的 init 确实带了 userspace reboot 的实现：
+
+```
+strings /system/bin/init | grep userspace
+  → userspace-reboot-requested trigger
+  → reboot,userspace
+  → sys.init.userspace_reboot.in_progress
+  → init.userspace_reboot.is_supported
+/system/etc/init/hw/init.rc 里也有 userspace-reboot 的 action
+```
+
+但实测三种入口全部变成整机重启（kernel uptime 归零）：
+
+| 命令 | 结果 |
+|---|---|
+| `reboot userspace`（toybox） | 整机重启 |
+| `setprop sys.powerctl reboot,userspace` | 整机重启 |
+| `ksud soft-reboot` | 有一次成功（daemon 起来了），之后仍整机重启 |
+
+推测：这家 OTA 的 init 虽然保留了 userspace-reboot 的字符串/action，但实际执行时
+`userspace-reboot` 的 trigger 没有把 zygote 正常拉起，init 的启动失败检测接管 → 整机重启。
+
+**结论不变**：在这台设备上无法让 zygote 重新启动而不重启整机，Zygisk 注入时机永远拿不到。
