@@ -60,6 +60,41 @@ say "df_frozen=$(ps -A -o PID,CMD 2>/dev/null | grep -cF com.furruka.ghost)"
 /data/adb/ksud boot-completed >/dev/null 2>&1
 say "ksud_lifecycle_done"
 
+# ---- 模块挂载 ----
+# 内核对 f2fs 当 overlayfs 的 upperdir 不支持（dmesg 明确报
+# "filesystem on ... not supported"），而 /data 就是 f2fs。所以把已启用模块的
+# system/ 内容拷进一个 tmpfs，再用它当 upper 叠到 /system。代价是模块内容会
+# 占用同样多的内存（模块越大越吃紧）。
+say "== module mount =="
+MOUNT_ROOT=/mnt/ksu_modules
+rm -rf "$MOUNT_ROOT"
+mkdir -p "$MOUNT_ROOT"
+if mount -t tmpfs -o size=96m tmpfs "$MOUNT_ROOT" 2>/dev/null; then
+    mkdir -p "$MOUNT_ROOT/up" "$MOUNT_ROOT/work"
+    mounted_any=0
+    for mod in /data/adb/modules/*/; do
+        [ -d "$mod" ] || continue
+        [ -f "$mod/disable" ] && continue
+        [ -f "$mod/remove" ] && continue
+        [ -d "$mod/system" ] || continue
+        if cp -a "$mod/system/." "$MOUNT_ROOT/up/" 2>>"$LOG"; then
+            mounted_any=1
+            say "module staged: ${mod%/}"
+        fi
+    done
+    if [ "$mounted_any" = "1" ]; then
+        if mount -t overlay overlay -o "lowerdir=/system,upperdir=$MOUNT_ROOT/up,workdir=$MOUNT_ROOT/work" /system; then
+            say "module overlay: OK"
+        else
+            say "module overlay: FAILED"
+        fi
+    else
+        say "module overlay: no modules to mount"
+    fi
+else
+    say "module overlay: tmpfs mount failed"
+fi
+
 # ---- 附上内核日志便于排查 ----
 say "=== dmesg ==="
 dmesg 2>/dev/null | grep -iE 'ksu|kernelsu|LSM:|replace_syscall' | tail -n 30 >> "$LOG" 2>/dev/null
