@@ -38,10 +38,6 @@ static void (*oww211_ext4_unregister_sysfs)(struct super_block *sb) __read_mostl
 static bool (*oww211_is_module_address)(unsigned long addr) __read_mostly;
 static void (*oww211_set_fs_pwd)(struct fs_struct *fs, const struct path *path) __read_mostly;
 
-/* 造/换 root 凭据：用内核 API，避免手写 struct cred 偏移 */
-static struct cred *(*oww211_prepare_kernel_cred)(struct task_struct *daemon) __read_mostly;
-static int (*oww211_commit_creds)(struct cred *new) __read_mostly;
-
 /* 地址分类用：模块/vmalloc 区取页，以及线性映射上界 */
 static struct page *(*oww211_vmalloc_to_page)(const void *addr) __read_mostly;
 static unsigned long *oww211_high_memory_ptr __read_mostly;
@@ -139,8 +135,6 @@ static int __init oww211_ksym_bridge_init(void)
 	RESOLVE_SYM(oww211_ext4_unregister_sysfs, "ext4_unregister_sysfs");
 	RESOLVE_SYM(oww211_is_module_address, "is_module_address");
 	RESOLVE_SYM(oww211_set_fs_pwd, "set_fs_pwd");
-	RESOLVE_SYM(oww211_prepare_kernel_cred, "prepare_kernel_cred");
-	RESOLVE_SYM(oww211_commit_creds, "commit_creds");
 	RESOLVE_SYM(oww211_vmalloc_to_page, "vmalloc_to_page");
 	RESOLVE_SYM(oww211_high_memory_ptr, "high_memory");
 
@@ -195,8 +189,6 @@ static int __init oww211_ksym_bridge_init(void)
 #define ext4_unregister_sysfs		oww211_ext4_unregister_sysfs
 #define is_module_address		oww211_is_module_address
 #define set_fs_pwd			oww211_set_fs_pwd
-#define prepare_kernel_cred		oww211_prepare_kernel_cred
-#define commit_creds			oww211_commit_creds
 #define oww211_high_memory		(*oww211_high_memory_ptr)
 
 #define avc_has_perm			oww211_avc_has_perm
