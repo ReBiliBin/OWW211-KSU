@@ -14,10 +14,22 @@ heota_query_cli.py — 查询 OPPO/realme 的 HeyOTA 升级接口（iota.coloros
      用响应末尾那个 token 推出 key，解密得到真正的 JSON（含下载地址等信息）
 
 用法:
-    python heota_query_cli.py                                   # 用默认参数查
-    python heota_query_cli.py --ota-version OWW211_11.A.130_230801 --rom-version OWW211_11_A.130
-    python heota_query_cli.py --imei 86xxxxxxxxxxxxx --registration-id <真机id>
+    python heota_query_cli.py                                   # 用默认参数查（= 当前版本，通常 304）
+    # 关键技巧：用"旧版本号"查，服务器才会返回全量包下载地址
+    python heota_query_cli.py --ota-version OWW211_11.A.100_1000_20230101 --rom-version OWW211_11_A.100
+    python heota_query_cli.py --imei <序列号> --registration-id <序列号>
     python heota_query_cli.py --raw                              # 打印原始响应
+
+已验证可用（2026-12，OWW211）:
+    --ota-version OWW211_11.A.100_1000_20230101 --rom-version OWW211_11_A.100
+    → HTTP 200，解密后返回:
+        versionName : OWW211_11_A.142
+        patch_name  : OWW211_11_OTA_1420_all_202603141437.zip
+        patch_size  : 1308430712 (1.25 GB)
+        patch_md5   : 9fb07ea2de09837ca14938e4a3869466
+        active_url  : https://gauss-otacostmanual-cn.allawnfs.com/.../d25a7126-...-28986e8e2981.zip
+    注意版本号格式是 "OWW211_11.A.<版本码>_<版本码>0_<构建日期>"，
+    写成 "OWW211_11.A.100_230201" 这种简写会被服务器当成无效请求，返回 304。
 
 注意:
   - 返回 304 = 服务器认为"没有可用更新"（或参数/签名不被接受），此时没有下载地址。
