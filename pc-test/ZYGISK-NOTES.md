@@ -112,3 +112,27 @@ strings /system/bin/init | grep userspace
 `userspace-reboot` 的 trigger 没有把 zygote 正常拉起，init 的启动失败检测接管 → 整机重启。
 
 **结论不变**：在这台设备上无法让 zygote 重新启动而不重启整机，Zygisk 注入时机永远拿不到。
+
+## 决定性证据：这台设备的 userspace reboot 根本没启用
+
+用 root（.dfr 通道，uid 0）直接查属性和设属性：
+
+```
+is_supported=[]                                    ← init.userspace_reboot.is_supported 为空
+setprop sys.powerctl reboot,userspace
+  → Failed to set property 'sys.powerctl' to 'reboot,userspace'.
+  → setprop_rc=1                                   ← init 直接拒绝
+uptime 106.53 65.64                                ← 没有重启，setprop 失败
+```
+
+结论：
+
+- init 的二进制里**保留了** `userspace-reboot-requested`、`reboot,userspace` 这些字符串
+  （所以 `strings /system/bin/init` 能搜到，`init.rc` 里也有 `on userspace-reboot-requested`），
+  但运行时 `init.userspace_reboot.is_supported` **是空的**——这套机制在这台设备上没启用。
+- 因此 `ksud soft-reboot` 设置 `sys.powerctl` 会失败，随后走它的 fallback（整机重启）。
+- 昨晚 23:51 那次"软重启成功"（uptime 连续、zygote 换了 pid、zn-daemon 起来）最可能是
+  Zygisk Next 注入把 zygote 弄死后框架自动重启的假象，而不是真正的 userspace reboot。
+
+这就是为什么「别的设备越狱后跑一次 soft reboot 激活模块」在这台表上无效：
+**它的 init 不提供 userspace reboot**。
