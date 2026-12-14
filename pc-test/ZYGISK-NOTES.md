@@ -136,3 +136,46 @@ uptime 106.53 65.64                                ← 没有重启，setprop �
 
 这就是为什么「别的设备越狱后跑一次 soft reboot 激活模块」在这台表上无效：
 **它的 init 不提供 userspace reboot**。
+
+## 更正：软重启其实"启动了"，但卡在停 zygote
+
+用户观察到：`ksud soft-reboot` 之后**没有开机第一屏**，直接进了表盘（但表盘加载异常），
+待一会儿后自动重启。这说明 userspace reboot **确实开始了**，不是完全不存在。
+
+用 uptime + 属性跟踪到的真实过程：
+
+```
+[11:43:22] uptime 159  boot_completed=0  zygote 439   ← 软重启开始
+[11:43:52] uptime 174  boot_completed=0               ← init 执行 on userspace-reboot-requested
+                                                         （第一件事就是清空 sys.boot_completed，
+                                                          所以 uptime 连续但框架已停）
+[11:44:11] uptime 14                                  ← 约 4 分钟后整机重启
+```
+
+另一次（无 swapfile 时）持续 6 分钟以上：
+
+```
+uptime 179 → 453 连续增长，boot_completed 一直是 0，zygote 439 始终活着
+```
+
+关键证据——**init 停不掉 zygote**：
+
+```
+service zygote /system/bin/app_process -Xzygote /system/bin --zygote --start-system-server
+    class main
+stop zygote
+  → Unable to stop service 'zygote'    rc=1
+  → zygote 还在跑
+kill -9 <zygote>
+  → 整机重启（init 判定启动失败）
+```
+
+所以链条是：
+
+1. init 的 userspace reboot 需要先停掉 zygote；
+2. 这台 OPPO 的 init **拒绝停 zygote**（`Unable to stop service 'zygote'`）；
+3. 于是 userspace reboot 卡住（框架停着、表盘半死），数分钟后看门狗/框架失败 → 整机重启；
+4. 用户看到的"没有第一屏、进表盘、再重启"就是这个过程。
+
+结论不变但原因更准确：**不是"没有软重启"，而是"软重启卡在停 zygote 这一步"**。
+要让 Zygisk 拿到新 zygote，仍然只能让 KSU 在开机时就存在（解锁 BL）。
