@@ -22,12 +22,12 @@ object KsuAssets {
     const val BUSYBOX = "busybox"
 
     /** 与 out/ 成品一致，用于部署前校验，防止打包时被截断。 */
-    const val MODULE_SHA256 = "48ae6edd87fdac243a6778484ac7eb73029a298a0687c1f341ba45c1ab6db0ca"
+    const val MODULE_SHA256 = "8dcf9ffa0aa0ae48d3a646081b762e0515565bfdd08657b6815041bdc57fb7c8"
     const val KSUD_SHA256 = "005a34189b29c507e508ddc72fb21cb11f5fa6f06859026052440b20eabf4247"
     const val BUSYBOX_SHA256 = "6fa270197894b4963a08fd34d5ef12d38eb37784e29b1e4fd07249b665cd30d0"
 
     const val MANAGER_PACKAGE = "who.is.skye.kernalsu"
-    const val MANAGER_VERSION_CODE = 32763
+    const val MANAGER_VERSION_CODE = 32772
     const val MANAGER_VERSION_NAME = "v3.3.1+83"
 
     const val TMP = "/data/local/tmp"
